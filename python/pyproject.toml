@@ -6,38 +6,43 @@ build-backend = "setuptools.build_meta"
 name = "reel-worker"
 version = "0.1.0"
 description = "Python ML inference worker for Reel Memory Engine"
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.13"
 dependencies = [
     "pydantic>=2.7,<3.0",
 ]
 
 [project.optional-dependencies]
 smoke = [
-    "pytest>=8.0",
+    "pytest>=8.0,<9.0",
 ]
 local = [
-    "av>=12.0",
-    "numpy>=1.26",
-    "pillow>=10.3",
-    "faster-whisper>=1.0",
-    "rapidocr-onnxruntime>=1.3",
-    "transformers>=4.49",
-    "accelerate>=0.33",
-    "safetensors>=0.4",
-    "qwen-vl-utils>=0.0.8",
-    "sentence-transformers>=3.0",
-    "pytest>=8.0",
+    "av>=13.1,<15.0",
+    "numpy>=1.26,<2.3",
+    "pillow>=10.3,<12.0",
+    "onnxruntime>=1.19,<1.22",
+    "rapidocr-onnxruntime>=1.3.24,<1.5",
+    "ctranslate2>=4.5,<4.7",
+    "faster-whisper>=1.1,<1.3",
+    "transformers>=4.49,<4.53",
+    "accelerate>=1.2,<1.7",
+    "safetensors>=0.4.5,<0.6",
+    "huggingface-hub>=0.27,<0.32",
+    "qwen-vl-utils>=0.0.8,<0.2",
+    "sentence-transformers>=3.3,<4.2",
+    "pytest>=8.0,<9.0",
 ]
 hosted = [
-    "av>=12.0",
-    "numpy>=1.26",
-    "pillow>=10.3",
-    "faster-whisper>=1.0",
-    "rapidocr-onnxruntime>=1.3",
-    "transformers>=4.49",
-    "sentence-transformers>=3.0",
-    "httpx>=0.27",
-    "pytest>=8.0",
+    "av>=13.1,<15.0",
+    "numpy>=1.26,<2.3",
+    "pillow>=10.3,<12.0",
+    "onnxruntime>=1.19,<1.22",
+    "rapidocr-onnxruntime>=1.3.24,<1.5",
+    "ctranslate2>=4.5,<4.7",
+    "faster-whisper>=1.1,<1.3",
+    "transformers>=4.49,<4.53",
+    "sentence-transformers>=3.3,<4.2",
+    "httpx>=0.27,<0.29",
+    "pytest>=8.0,<9.0",
 ]
 
 [tool.setuptools.packages.find]

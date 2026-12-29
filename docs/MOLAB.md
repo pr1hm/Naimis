@@ -2,7 +2,11 @@
 
 ## Ephemeral Scratch & Re-Bootstrap
 
-In molab/marimo sessions, local scratch storage may be cleared when a session ends. Always bootstrap into the project-scoped `.runtime/` directory without modifying the base Python environment.
+In molab/marimo sessions, base Python (e.g., 3.13.11) is left untouched and local scratch storage may be cleared when a session ends. `scripts/bootstrap.py` automatically:
+1. Provisions `uv` in `.runtime/tools-venv` and installs an isolated **Python 3.12** interpreter into `.runtime/python` (or recreates incompatible `.runtime/venv` environments).
+2. Provisions official Rust (`cargo`/`rustc`) into `.runtime/cargo` via `rustup-init` without `sudo` if missing.
+3. Detects NVIDIA GPU compute capability (selecting `cu128` PyTorch wheels for Blackwell GPUs, `cu126`/`cu124` for older GPUs) and pins ML dependencies via `python/constraints-local.txt`.
+4. Verifies a real CUDA tensor operation and checks `ctranslate2` CUDA device count independently, recording all versions in `.runtime/runtime.json`.
 
 The standalone `molab_bootstrap.py` clones the public GitHub repo into `.reel-runtime/repo`, runs repository bootstrap/doctor, processes the input list (e.g., `reels.txt`, passed via `--input`, never hardcoded) with `--resume`, and exports `reel-results/` plus ZIP. Unresolved reel permalinks remain `awaiting_media` with no unauthorized scraping.
 

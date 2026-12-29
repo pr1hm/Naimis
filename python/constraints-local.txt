@@ -1,0 +1,18 @@
+# Reproducible dependency constraints for Python 3.12 (local / hosted profiles)
+# PyTorch & torchvision are installed separately with the detected CUDA wheel index (e.g. cu128 for Blackwell, cu126/cu124 for older GPUs).
+pydantic==2.10.6
+av==14.2.0
+numpy==2.1.3
+pillow==11.1.0
+onnxruntime==1.20.1
+rapidocr-onnxruntime==1.4.4
+ctranslate2==4.5.0
+faster-whisper==1.1.1
+transformers==4.49.0
+accelerate==1.3.0
+safetensors==0.5.2
+huggingface-hub==0.28.1
+qwen-vl-utils==0.0.10
+sentence-transformers==3.4.1
+httpx==0.28.1
+pytest==8.3.5

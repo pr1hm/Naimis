@@ -57,6 +57,8 @@ def main() -> int:
     env["REEL_ENGINE_PYTHON_DIR"] = str(REPO_ROOT / "python")
     env["REEL_ENGINE_FFMPEG"] = ffmpeg
     env["REEL_ENGINE_FFPROBE"] = ffprobe
+    env["HF_HOME"] = str(REPO_ROOT / ".runtime" / "cache" / "huggingface")
+    env["TORCH_HOME"] = str(REPO_ROOT / ".runtime" / "cache" / "torch")
 
     proc = subprocess.run([str(binary), *sys.argv[1:]], env=env, check=False)
     return proc.returncode

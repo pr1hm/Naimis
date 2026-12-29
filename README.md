@@ -26,6 +26,8 @@ python scripts/run.py chat --output-dir results --profile local --device auto
 
 ## Real Local GPU Mode (Linux / molab / NVIDIA GPU)
 
+`scripts/bootstrap.py` automatically provisions an isolated Python 3.12 runtime via `uv` (never modifying your base Python 3.13+ notebook environment), installs Rust in user-space (`.runtime/cargo`) if `cargo` is missing, detects GPU compute capability (selecting CUDA 12.8 PyTorch wheels for Blackwell GPUs), and verifies real CUDA tensor execution plus CTranslate2 CUDA compatibility.
+
 ```bash
 python scripts/bootstrap.py --profile local --device cuda
 python scripts/run.py doctor --profile local --device cuda
