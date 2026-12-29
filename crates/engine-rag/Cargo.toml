@@ -1,0 +1,11 @@
+[package]
+name = "engine-rag"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+engine-core = { path = "../engine-core" }
+engine-retrieval = { path = "../engine-retrieval" }
+engine-store = { path = "../engine-store" }
+serde = { workspace = true }
+serde_json = { workspace = true }

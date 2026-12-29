@@ -428,7 +428,71 @@ pub enum WorkerOp {
         query: String,
         spaces: Vec<String>,
     },
+    Rerank {
+        query: String,
+        candidates: Vec<RerankCandidate>,
+        top_k: usize,
+    },
+    GenerateAnswer {
+        query: String,
+        context_items: Vec<ContextCitationInput>,
+        #[serde(default)]
+        conversation_history: Vec<ChatTurn>,
+        max_new_tokens: usize,
+        intent: String,
+    },
     Shutdown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RerankCandidate {
+    pub doc_id: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RerankScore {
+    pub doc_id: String,
+    pub score: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContextCitationInput {
+    pub citation_id: String,
+    pub video_id: String,
+    pub source_url: Option<String>,
+    pub start_ms: Option<u64>,
+    pub end_ms: Option<u64>,
+    pub modality: String,
+    pub certainty: String,
+    pub excerpt: String,
+    pub evidence_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatTurn {
+    pub role: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GeneratedAnswerResult {
+    pub status: String,
+    pub answer: String,
+    #[serde(default)]
+    pub cited_ids: Vec<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub synthetic: bool,
+    #[serde(default)]
+    pub generation_ms: Option<f64>,
+    #[serde(default)]
+    pub cold_start_ms: Option<f64>,
+    #[serde(default)]
+    pub peak_rss_mb: Option<f64>,
+    #[serde(default)]
+    pub peak_vram_mb: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -460,6 +524,10 @@ pub struct WorkerResponse {
     pub video_record: Option<VideoRecord>,
     #[serde(default)]
     pub query_embeddings: Option<QueryEmbeddingsResult>,
+    #[serde(default)]
+    pub rerank_scores: Option<Vec<RerankScore>>,
+    #[serde(default)]
+    pub generated_answer: Option<GeneratedAnswerResult>,
     #[serde(default)]
     pub capabilities: Option<serde_json::Value>,
 }

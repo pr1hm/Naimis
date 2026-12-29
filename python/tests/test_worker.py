@@ -103,3 +103,45 @@ def test_worker_protocol_smoke_roundtrip() -> None:
     assert emb.query_embeddings is not None
     assert len(emb.query_embeddings.text_embedding or []) == 32
     assert len(emb.query_embeddings.visual_embedding or []) == 32
+
+    rr = session.handle_request({
+        "protocol_version": WORKER_PROTOCOL_VERSION,
+        "request_id": "5",
+        "op": "rerank",
+        "query": "green jacket",
+        "candidates": [
+            {"doc_id": "d1", "text": "blue shoes"},
+            {"doc_id": "d2", "text": "olive green jacket and beige trousers"},
+        ],
+        "top_k": 2,
+    })
+    assert rr.ok
+    assert rr.rerank_scores is not None
+    assert rr.rerank_scores[0].doc_id == "d2"
+
+    ans = session.handle_request({
+        "protocol_version": WORKER_PROTOCOL_VERSION,
+        "request_id": "6",
+        "op": "generate_answer",
+        "query": "What jacket did I save?",
+        "context_items": [
+            {
+                "citation_id": "S1",
+                "video_id": "vid_1",
+                "source_url": "https://www.instagram.com/reel/EX/",
+                "start_ms": 0,
+                "end_ms": 2000,
+                "modality": "ocr",
+                "certainty": "observed",
+                "excerpt": "olive green jacket",
+                "evidence_ids": ["ev1"],
+            }
+        ],
+        "conversation_history": [],
+        "max_new_tokens": 256,
+        "intent": "visual_memory",
+    })
+    assert ans.ok
+    assert ans.generated_answer is not None
+    assert ans.generated_answer.synthetic is True
+    assert "S1" in ans.generated_answer.cited_ids

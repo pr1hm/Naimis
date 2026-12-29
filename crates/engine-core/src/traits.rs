@@ -1,5 +1,8 @@
 use crate::error::Result;
-use crate::schema::{QueryEmbeddingsResult, VideoRecord};
+use crate::schema::{
+    ChatTurn, ContextCitationInput, GeneratedAnswerResult, QueryEmbeddingsResult, RerankCandidate,
+    RerankScore, VideoRecord,
+};
 use std::path::Path;
 
 #[derive(Debug, Clone)]
@@ -33,5 +36,19 @@ pub trait WorkerClient {
         has_audio: bool,
     ) -> Result<VideoRecord>;
     fn embed_query(&mut self, query: &str, spaces: &[String]) -> Result<QueryEmbeddingsResult>;
+    fn rerank(
+        &mut self,
+        query: &str,
+        candidates: &[RerankCandidate],
+        top_k: usize,
+    ) -> Result<Vec<RerankScore>>;
+    fn generate_answer(
+        &mut self,
+        query: &str,
+        context_items: &[ContextCitationInput],
+        conversation_history: &[ChatTurn],
+        max_new_tokens: usize,
+        intent: &str,
+    ) -> Result<GeneratedAnswerResult>;
     fn shutdown(&mut self) -> Result<()>;
 }

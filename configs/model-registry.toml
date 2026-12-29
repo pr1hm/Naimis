@@ -48,3 +48,24 @@ embedding_dim = 384
 query_prefix = "query: "
 passage_prefix = "passage: "
 device_policy = "auto"
+
+[reranker]
+model_id = "BAAI/bge-reranker-v2-m3"
+revision = "main"
+license = "MIT"
+approx_size_mb = 2200
+capabilities = ["multilingual_cross_encoder_rerank"]
+prefer_safetensors = true
+trust_remote_code = false
+device_policy = "auto"
+
+[answer_generator]
+model_id = "Qwen/Qwen2.5-3B-Instruct"
+revision = "main"
+license = "Apache-2.0"
+approx_size_mb = 6200
+capabilities = ["grounded_text_qa", "citations"]
+prefer_safetensors = true
+trust_remote_code = false
+max_new_tokens = 700
+device_policy = "auto"

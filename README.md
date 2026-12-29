@@ -10,9 +10,18 @@ python scripts/generate_fixture.py
 python scripts/run.py doctor --profile smoke --device cpu
 python scripts/run.py ingest --input examples/urls.txt --manifest examples/media-manifest.example.jsonl --output-dir results --profile smoke --device cpu --resume
 python scripts/run.py search --output-dir results --query "green jacket and beige trousers" --top-k 10 --profile smoke --device cpu
+python scripts/run.py ask --output-dir results --query "What was that black microphone?" --profile smoke --device cpu --top-k 8
+python scripts/run.py ask --output-dir results --query "Compare the microphones I saved" --profile smoke --device cpu --top-k 8 --json
+python scripts/run.py reindex --output-dir results --profile smoke --device cpu --resume
 python scripts/run.py stats --output-dir results
 python scripts/run.py evaluate --output-dir results --ground-truth examples/evaluation.example.jsonl --profile smoke --device cpu
 python scripts/run.py export --output-dir results
+```
+
+Interactive warm local Q&A REPL (no exposed ports):
+
+```bash
+python scripts/run.py chat --output-dir results --profile local --device auto
 ```
 
 ## Real Local GPU Mode (Linux / molab / NVIDIA GPU)

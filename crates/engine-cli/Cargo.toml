@@ -13,6 +13,7 @@ ctrlc = { workspace = true }
 engine-core = { path = "../engine-core" }
 engine-ingest = { path = "../engine-ingest" }
 engine-media = { path = "../engine-media" }
+engine-rag = { path = "../engine-rag" }
 engine-retrieval = { path = "../engine-retrieval" }
 engine-store = { path = "../engine-store" }
 engine-worker = { path = "../engine-worker" }

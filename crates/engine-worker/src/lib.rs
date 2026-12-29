@@ -8,8 +8,9 @@ use std::time::Duration;
 
 use engine_core::traits::WorkerClient;
 use engine_core::{
-    EngineConfig, EngineError, QueryEmbeddingsResult, Result, VideoRecord, WorkerOp, WorkerRequest,
-    WorkerResponse, WORKER_PROTOCOL_VERSION,
+    ChatTurn, ContextCitationInput, EngineConfig, EngineError, GeneratedAnswerResult,
+    QueryEmbeddingsResult, RerankCandidate, RerankScore, Result, VideoRecord, WorkerOp,
+    WorkerRequest, WorkerResponse, WORKER_PROTOCOL_VERSION,
 };
 
 const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
@@ -330,6 +331,48 @@ impl WorkerClient for SubprocessWorker {
         let resp = self.send_raw(op, true)?;
         resp.query_embeddings.ok_or_else(|| {
             EngineError::WorkerProtocol("embed_query response missing query_embeddings".to_string())
+        })
+    }
+
+    fn rerank(
+        &mut self,
+        query: &str,
+        candidates: &[RerankCandidate],
+        top_k: usize,
+    ) -> Result<Vec<RerankScore>> {
+        self.ensure_initialized()?;
+        let op = WorkerOp::Rerank {
+            query: query.to_string(),
+            candidates: candidates.to_vec(),
+            top_k,
+        };
+        let resp = self.send_raw(op, true)?;
+        resp.rerank_scores.ok_or_else(|| {
+            EngineError::WorkerProtocol("rerank response missing rerank_scores".to_string())
+        })
+    }
+
+    fn generate_answer(
+        &mut self,
+        query: &str,
+        context_items: &[ContextCitationInput],
+        conversation_history: &[ChatTurn],
+        max_new_tokens: usize,
+        intent: &str,
+    ) -> Result<GeneratedAnswerResult> {
+        self.ensure_initialized()?;
+        let op = WorkerOp::GenerateAnswer {
+            query: query.to_string(),
+            context_items: context_items.to_vec(),
+            conversation_history: conversation_history.to_vec(),
+            max_new_tokens,
+            intent: intent.to_string(),
+        };
+        let resp = self.send_raw(op, true)?;
+        resp.generated_answer.ok_or_else(|| {
+            EngineError::WorkerProtocol(
+                "generate_answer response missing generated_answer".to_string(),
+            )
         })
     }
 

@@ -4,6 +4,11 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from reel_worker.answer_gen import (
+    HostedAnswerProvider,
+    LocalTextAnswerProvider,
+    run_smoke_answer,
+)
 from reel_worker.asr import AsrEngine
 from reel_worker.config import DeviceCapabilities, detect_device
 from reel_worker.decoding import decode_candidates_and_audio
@@ -20,6 +25,7 @@ from reel_worker.providers.smoke import (
     run_smoke_analysis,
 )
 from reel_worker.registry import load_model_registry
+from reel_worker.reranker import CrossEncoderReranker, smoke_rerank
 from reel_worker.sampling import select_keyframes
 from reel_worker.schemas import (
     CoverageReport,
@@ -55,6 +61,9 @@ class WorkerSession:
         self.text_embedder: Optional[TextEmbedder] = None
         self.local_vlm: Optional[LocalVlmProvider] = None
         self.hosted_vlm: Optional[HostedVlmProvider] = None
+        self.reranker: Optional[CrossEncoderReranker] = None
+        self.local_answer_gen: Optional[LocalTextAnswerProvider] = None
+        self.hosted_answer_gen: Optional[HostedAnswerProvider] = None
         self.cold_load_ms: Optional[float] = None
 
     def handle_request(self, req: dict[str, Any]) -> WorkerResponse:
@@ -81,6 +90,12 @@ class WorkerSession:
             if op == "embed_query":
                 q_embs = self._embed_query(req)
                 return WorkerResponse(request_id=req_id, ok=True, query_embeddings=q_embs)
+            if op == "rerank":
+                scores = self._rerank(req)
+                return WorkerResponse(request_id=req_id, ok=True, rerank_scores=scores)
+            if op == "generate_answer":
+                ans = self._generate_answer(req)
+                return WorkerResponse(request_id=req_id, ok=True, generated_answer=ans)
             if op == "shutdown":
                 return WorkerResponse(request_id=req_id, ok=True)
             return WorkerResponse(
@@ -144,19 +159,29 @@ class WorkerSession:
             trust_remote_code=bool(txt_cfg.get("trust_remote_code", False)),
         )
 
+        rr_cfg = self.registry.get("reranker", {})
+        ans_cfg = self.registry.get("answer_generator", {})
+        self.reranker = CrossEncoderReranker(
+            rr_cfg.get("model_id", "BAAI/bge-reranker-v2-m3"),
+            dev,
+            trust_remote_code=bool(rr_cfg.get("trust_remote_code", False)),
+        )
+
         if self.profile == "local":
-            if dev != "cuda":
-                raise RuntimeError(
-                    "Local VLM requires verified CUDA GPU; refusing silent CPU fallback. "
-                    "Use --profile smoke --device cpu for CPU wiring tests or --profile hosted."
+            if dev == "cuda":
+                self.local_vlm = LocalVlmProvider(
+                    vlm_cfg.get("model_id", "Qwen/Qwen2.5-VL-3B-Instruct"),
+                    dev,
+                    trust_remote_code=bool(vlm_cfg.get("trust_remote_code", False)),
                 )
-            self.local_vlm = LocalVlmProvider(
-                vlm_cfg.get("model_id", "Qwen/Qwen2.5-VL-3B-Instruct"),
+            self.local_answer_gen = LocalTextAnswerProvider(
+                ans_cfg.get("model_id", "Qwen/Qwen2.5-3B-Instruct"),
                 dev,
-                trust_remote_code=bool(vlm_cfg.get("trust_remote_code", False)),
+                trust_remote_code=bool(ans_cfg.get("trust_remote_code", False)),
             )
         elif self.profile == "hosted":
             self.hosted_vlm = HostedVlmProvider(self.hosted_endpoint, self.hosted_model)
+            self.hosted_answer_gen = HostedAnswerProvider(self.hosted_endpoint, self.hosted_model)
 
         self.initialized = True
         return {
@@ -200,9 +225,47 @@ class WorkerSession:
             visual_model=vis_model,
         )
 
+    def _rerank(self, req: dict[str, Any]) -> list[Any]:
+        if not self.initialized:
+            raise RuntimeError("worker not initialized")
+        query = str(req.get("query", ""))
+        candidates = list(req.get("candidates") or [])
+        top_k = int(req.get("top_k", 10))
+        if self.profile == "smoke":
+            return smoke_rerank(query, candidates, top_k)
+        if self.reranker is None:
+            raise RuntimeError("reranker not configured")
+        return self.reranker.rerank(query, candidates, top_k)
+
+    def _generate_answer(self, req: dict[str, Any]) -> Any:
+        if not self.initialized:
+            raise RuntimeError("worker not initialized")
+        query = str(req.get("query", ""))
+        context_items = list(req.get("context_items") or [])
+        history = list(req.get("conversation_history") or [])
+        max_new_tokens = int(req.get("max_new_tokens", 700))
+        intent = str(req.get("intent", "concept_search"))
+
+        if self.profile == "smoke":
+            return run_smoke_answer(query, context_items, intent)
+        if self.profile == "hosted" and self.hosted_answer_gen is not None:
+            return self.hosted_answer_gen.generate(
+                query, context_items, history, max_new_tokens, intent
+            )
+        if self.local_answer_gen is not None:
+            return self.local_answer_gen.generate(
+                query, context_items, history, max_new_tokens, intent
+            )
+        raise RuntimeError("no answer generator configured for current profile")
+
     def _analyze(self, req: dict[str, Any]) -> VideoRecord:
         if not self.initialized:
             raise RuntimeError("worker not initialized")
+        if self.profile == "local" and self.local_vlm is None:
+            raise RuntimeError(
+                "Local VLM requires verified CUDA GPU; refusing silent CPU fallback. "
+                "Use --profile smoke --device cpu for CPU wiring tests or --profile hosted."
+            )
         video_id = str(req["video_id"])
         media_path = Path(req["media_path"])
         scratch_dir = Path(req["scratch_dir"])

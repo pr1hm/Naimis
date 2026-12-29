@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use engine_core::traits::{MediaProber, WorkerClient};
-use engine_core::{DeviceMode, EngineConfig, EngineError, ExitCode, Profile, Result, VideoStatus};
+use engine_core::{
+    ChatTurn, DeviceMode, EngineConfig, EngineError, ExitCode, Profile, Result, VideoStatus,
+};
 use engine_ingest::fetch::cleanup_abandoned_scratch;
 use engine_ingest::manifest::ManifestTarget;
 use engine_ingest::{
@@ -13,6 +15,7 @@ use engine_ingest::{
     TempMediaGuard,
 };
 use engine_media::FfmpegMediaProber;
+use engine_rag::{AskOptions, AskResponse, AskService};
 use engine_retrieval::evaluate::{load_evaluation_file, run_evaluation};
 use engine_retrieval::hybrid_search;
 use engine_store::export::export_snapshot_and_reports;
@@ -113,6 +116,60 @@ enum Commands {
     Export {
         #[arg(long)]
         output_dir: PathBuf,
+        #[arg(long)]
+        tenant_id: Option<String>,
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    Ask {
+        #[arg(long)]
+        output_dir: PathBuf,
+        #[arg(long)]
+        query: String,
+        #[arg(long)]
+        profile: Option<Profile>,
+        #[arg(long)]
+        device: Option<DeviceMode>,
+        #[arg(long, default_value_t = 8)]
+        top_k: usize,
+        #[arg(long)]
+        tenant_id: Option<String>,
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        lexical_only: bool,
+        #[arg(long)]
+        no_rerank: bool,
+    },
+    Chat {
+        #[arg(long)]
+        output_dir: PathBuf,
+        #[arg(long)]
+        profile: Option<Profile>,
+        #[arg(long)]
+        device: Option<DeviceMode>,
+        #[arg(long, default_value_t = 8)]
+        top_k: usize,
+        #[arg(long)]
+        tenant_id: Option<String>,
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        lexical_only: bool,
+        #[arg(long)]
+        no_rerank: bool,
+    },
+    Reindex {
+        #[arg(long)]
+        output_dir: PathBuf,
+        #[arg(long)]
+        profile: Option<Profile>,
+        #[arg(long)]
+        device: Option<DeviceMode>,
+        #[arg(long)]
+        resume: bool,
         #[arg(long)]
         tenant_id: Option<String>,
         #[arg(long)]
@@ -566,6 +623,211 @@ fn run_cli(cli: Cli, interrupted: &AtomicBool) -> Result<ExitCode> {
             let summary = export_snapshot_and_reports(&store, &output_dir, Some(&cfg.tenant_id))?;
             println!("{}", serde_json::to_string_pretty(&summary).unwrap());
             Ok(ExitCode::Success)
+        }
+        Commands::Ask {
+            output_dir,
+            query,
+            profile,
+            device,
+            top_k,
+            tenant_id,
+            config,
+            json,
+            lexical_only,
+            no_rerank,
+        } => {
+            let mut cfg = EngineConfig::load(config.as_deref())?;
+            if let Some(p) = profile {
+                cfg.profile = p;
+            }
+            if let Some(d) = device {
+                cfg.device = d;
+            }
+            if let Some(t) = tenant_id {
+                cfg.tenant_id = t;
+            }
+
+            let store = SqliteStore::open(&output_dir)?;
+            let python_exe = resolve_python_exe(&cfg);
+            let python_dir = resolve_python_dir();
+            let mut worker = SubprocessWorker::spawn(python_exe, python_dir, cfg.clone()).ok();
+
+            let mut rag = AskService::new();
+            let opts = AskOptions {
+                query,
+                tenant_id: cfg.tenant_id.clone(),
+                top_k,
+                lexical_only,
+                use_rerank: !no_rerank && !lexical_only,
+                ..AskOptions::default()
+            };
+            let resp = rag.ask(
+                &store,
+                &cfg,
+                worker.as_mut().map(|w| w as &mut dyn WorkerClient),
+                &opts,
+            )?;
+
+            if let Some(mut w) = worker {
+                let _ = w.shutdown();
+            }
+
+            if json {
+                println!("{}", serde_json::to_string(&resp).unwrap());
+            } else {
+                print_human_ask_response(&resp);
+            }
+            Ok(ExitCode::Success)
+        }
+        Commands::Chat {
+            output_dir,
+            profile,
+            device,
+            top_k,
+            tenant_id,
+            config,
+            lexical_only,
+            no_rerank,
+        } => {
+            use std::io::{BufRead, Write};
+
+            let mut cfg = EngineConfig::load(config.as_deref())?;
+            if let Some(p) = profile {
+                cfg.profile = p;
+            }
+            if let Some(d) = device {
+                cfg.device = d;
+            }
+            if let Some(t) = tenant_id {
+                cfg.tenant_id = t;
+            }
+
+            let store = SqliteStore::open(&output_dir)?;
+            let python_exe = resolve_python_exe(&cfg);
+            let python_dir = resolve_python_dir();
+            let mut worker = SubprocessWorker::spawn(python_exe, python_dir, cfg.clone()).ok();
+            let mut rag = AskService::new();
+            let mut history: Vec<ChatTurn> = Vec::new();
+
+            println!(
+                "Reel Memory Chat (tenant={}, profile={}, device={}). Commands: /reset, /exit",
+                cfg.tenant_id, cfg.profile, cfg.device
+            );
+            let stdin = std::io::stdin();
+            let mut stdout = std::io::stdout();
+            for line_res in stdin.lock().lines() {
+                if interrupted.load(Ordering::SeqCst) {
+                    break;
+                }
+                let line = match line_res {
+                    Ok(l) => l,
+                    Err(_) => break,
+                };
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    print!("> ");
+                    let _ = stdout.flush();
+                    continue;
+                }
+                if trimmed == "/exit" || trimmed == "/quit" {
+                    break;
+                }
+                if trimmed == "/reset" {
+                    history.clear();
+                    rag.clear_caches();
+                    println!("Conversation history and caches cleared.");
+                    print!("> ");
+                    let _ = stdout.flush();
+                    continue;
+                }
+
+                let opts = AskOptions {
+                    query: trimmed.to_string(),
+                    tenant_id: cfg.tenant_id.clone(),
+                    top_k,
+                    lexical_only,
+                    use_rerank: !no_rerank && !lexical_only,
+                    conversation_history: history.clone(),
+                    ..AskOptions::default()
+                };
+                let resp = rag.ask(
+                    &store,
+                    &cfg,
+                    worker.as_mut().map(|w| w as &mut dyn WorkerClient),
+                    &opts,
+                )?;
+                print_human_ask_response(&resp);
+
+                history.push(ChatTurn {
+                    role: "user".to_string(),
+                    content: trimmed.to_string(),
+                });
+                history.push(ChatTurn {
+                    role: "assistant".to_string(),
+                    content: resp.answer.clone(),
+                });
+                if history.len() > 8 {
+                    let drain_n = history.len() - 8;
+                    history.drain(0..drain_n);
+                }
+
+                print!("> ");
+                let _ = stdout.flush();
+            }
+
+            if let Some(mut w) = worker {
+                let _ = w.shutdown();
+            }
+            Ok(ExitCode::Success)
+        }
+        Commands::Reindex {
+            output_dir,
+            profile,
+            device,
+            resume: _,
+            tenant_id,
+            config,
+        } => {
+            let mut cfg = EngineConfig::load(config.as_deref())?;
+            if let Some(p) = profile {
+                cfg.profile = p;
+            }
+            if let Some(d) = device {
+                cfg.device = d;
+            }
+            if let Some(t) = tenant_id {
+                cfg.tenant_id = t;
+            }
+            let mut store = SqliteStore::open(&output_dir)?;
+            let summary = store.reindex_tenant(&cfg.tenant_id)?;
+            println!("{}", serde_json::to_string_pretty(&summary).unwrap());
+            Ok(ExitCode::Success)
+        }
+    }
+}
+
+fn print_human_ask_response(resp: &AskResponse) {
+    println!("[status: {}]\n{}", resp.status, resp.answer);
+    if !resp.sources.is_empty() {
+        println!("\nSources:");
+        for s in &resp.sources {
+            let ts = match (s.start_ms, s.end_ms) {
+                (Some(a), Some(b)) => {
+                    format!("{:.1}s-{:.1}s", a as f64 / 1000.0, b as f64 / 1000.0)
+                }
+                _ => "no-ts".to_string(),
+            };
+            let url = s.source_url.as_deref().unwrap_or("local-media");
+            println!(
+                "  [{}] {} | {} | {} ({}) | {}",
+                s.citation_id, s.video_id, url, ts, s.modality, s.certainty
+            );
+        }
+    }
+    if !resp.coverage.limitations.is_empty() {
+        println!("\nLimitations:");
+        for lim in &resp.coverage.limitations {
+            println!("  - {lim}");
         }
     }
 }

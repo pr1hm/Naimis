@@ -33,6 +33,33 @@ pub struct JobDecision {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct RetrievalDocumentRow {
+    pub doc_id: String,
+    pub tenant_id: String,
+    pub video_id: String,
+    pub parent_segment_id: Option<String>,
+    pub document_kind: String,
+    pub modality: String,
+    pub content: String,
+    pub normalized_text: String,
+    pub start_ms: Option<u64>,
+    pub end_ms: Option<u64>,
+    pub evidence_ids: Vec<String>,
+    pub source_url: Option<String>,
+    pub certainty: String,
+    pub model_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReindexSummary {
+    pub tenant_id: String,
+    pub videos_reindexed: usize,
+    pub retrieval_docs_written: usize,
+    pub missing_visual_embeddings_videos: Vec<String>,
+    pub index_generation: u64,
+}
+
 impl SqliteStore {
     pub fn open(output_dir: &Path) -> Result<Self> {
         std::fs::create_dir_all(output_dir)?;
@@ -278,6 +305,11 @@ impl SqliteStore {
             params![record.video_id, tenant_id],
         )
         .map_err(|e| EngineError::Database(format!("clear fts: {e}")))?;
+        tx.execute(
+            "DELETE FROM retrieval_documents WHERE video_id = ?1 AND tenant_id = ?2",
+            params![record.video_id, tenant_id],
+        )
+        .map_err(|e| EngineError::Database(format!("clear retrieval_documents: {e}")))?;
 
         for seg in &record.segments {
             let ocr_json = serde_json::to_string(&seg.ocr_text).unwrap_or_else(|_| "[]".into());
@@ -455,6 +487,10 @@ impl SqliteStore {
         )
         .map_err(|e| EngineError::Database(format!("update job on commit: {e}")))?;
 
+        let ret_docs = build_retrieval_documents(tenant_id, record);
+        insert_retrieval_documents_tx(&tx, &ret_docs)?;
+        bump_index_generation_tx(&tx)?;
+
         tx.commit()
             .map_err(|e| EngineError::Database(format!("commit tx: {e}")))?;
         Ok(())
@@ -588,6 +624,307 @@ impl SqliteStore {
             .map_err(|e| EngineError::Database(format!("record benchmark run: {e}")))?;
         Ok(())
     }
+
+    pub fn get_index_generation(&self) -> u64 {
+        self.conn
+            .query_row(
+                "SELECT value FROM index_meta WHERE key = 'index_generation'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(1)
+    }
+
+    pub fn count_tenant_videos(&self, tenant_id: &str) -> Result<(usize, usize)> {
+        let indexed: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM saves s JOIN videos v ON v.video_id = s.video_id WHERE s.tenant_id = ?1 AND v.status IN ('complete', 'partial')",
+                params![tenant_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| EngineError::Database(format!("count indexed: {e}")))?;
+        let unresolved: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM jobs WHERE tenant_id = ?1 AND status IN ('awaiting_media', 'failed', 'interrupted', 'queued')",
+                params![tenant_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| EngineError::Database(format!("count unresolved: {e}")))?;
+        Ok((indexed.max(0) as usize, unresolved.max(0) as usize))
+    }
+
+    pub fn reindex_tenant(&mut self, tenant_id: &str) -> Result<ReindexSummary> {
+        let videos = self.list_videos(Some(tenant_id))?;
+        let mut missing_visual = Vec::new();
+        let mut total_docs = 0usize;
+
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| EngineError::Database(format!("begin reindex tx: {e}")))?;
+
+        for rec in &videos {
+            let has_visual: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM embeddings WHERE video_id = ?1 AND space = 'visual')",
+                    params![rec.video_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(false);
+            if !has_visual {
+                missing_visual.push(rec.video_id.clone());
+            }
+
+            tx.execute(
+                "DELETE FROM retrieval_documents WHERE video_id = ?1 AND tenant_id = ?2",
+                params![rec.video_id, tenant_id],
+            )
+            .map_err(|e| EngineError::Database(format!("clear retrieval_documents: {e}")))?;
+
+            let docs = build_retrieval_documents(tenant_id, rec);
+            total_docs += docs.len();
+            insert_retrieval_documents_tx(&tx, &docs)?;
+        }
+
+        bump_index_generation_tx(&tx)?;
+        tx.commit()
+            .map_err(|e| EngineError::Database(format!("commit reindex tx: {e}")))?;
+
+        Ok(ReindexSummary {
+            tenant_id: tenant_id.to_string(),
+            videos_reindexed: videos.len(),
+            retrieval_docs_written: total_docs,
+            missing_visual_embeddings_videos: missing_visual,
+            index_generation: self.get_index_generation(),
+        })
+    }
+}
+
+pub fn normalize_search_text(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
+pub fn build_retrieval_documents(
+    tenant_id: &str,
+    record: &VideoRecord,
+) -> Vec<RetrievalDocumentRow> {
+    let mut docs = Vec::new();
+    let model_ver = record.model_versions.text_embedding_model.clone();
+
+    if !record.summary.trim().is_empty() {
+        let content = if record.topics.is_empty() {
+            record.summary.clone()
+        } else {
+            format!("{} (Topics: {})", record.summary, record.topics.join(", "))
+        };
+        docs.push(RetrievalDocumentRow {
+            doc_id: format!("{tenant_id}:{}:video_overview:summary", record.video_id),
+            tenant_id: tenant_id.to_string(),
+            video_id: record.video_id.clone(),
+            parent_segment_id: None,
+            document_kind: "video_overview".to_string(),
+            modality: "summary".to_string(),
+            normalized_text: normalize_search_text(&content),
+            content,
+            start_ms: None,
+            end_ms: None,
+            evidence_ids: vec![],
+            source_url: record.source_url.clone(),
+            certainty: "inferred".to_string(),
+            model_version: model_ver.clone(),
+        });
+    }
+
+    for (idx, ent) in record.entities.iter().enumerate() {
+        let etype = serde_json::to_value(ent.entity_type)
+            .ok()
+            .and_then(|v| v.as_str().map(|s| s.to_string()))
+            .unwrap_or_else(|| "concept".to_string());
+        let cert = serde_json::to_value(ent.certainty)
+            .ok()
+            .and_then(|v| v.as_str().map(|s| s.to_string()))
+            .unwrap_or_else(|| "unknown".to_string());
+        let alias_str = if ent.aliases.is_empty() {
+            String::new()
+        } else {
+            format!(" (aliases: {})", ent.aliases.join(", "))
+        };
+        let content = format!("[{etype}] {}{alias_str}", ent.name);
+        docs.push(RetrievalDocumentRow {
+            doc_id: format!("{tenant_id}:{}:entity_fact:{idx}", record.video_id),
+            tenant_id: tenant_id.to_string(),
+            video_id: record.video_id.clone(),
+            parent_segment_id: None,
+            document_kind: "entity_fact".to_string(),
+            modality: "entity".to_string(),
+            normalized_text: normalize_search_text(&content),
+            content,
+            start_ms: None,
+            end_ms: None,
+            evidence_ids: ent.evidence_ids.clone(),
+            source_url: record.source_url.clone(),
+            certainty: cert,
+            model_version: model_ver.clone(),
+        });
+    }
+
+    // Merge short adjacent segments (~< 5s or < 40 words) up to ~15s while keeping exact evidence_ids
+    let mut merged_idx = 0usize;
+    let mut i = 0usize;
+    while i < record.segments.len() {
+        let first = &record.segments[i];
+        let start_ms = first.start_ms;
+        let mut end_ms = first.end_ms;
+        let mut transcripts = Vec::new();
+        let mut visual_descs = Vec::new();
+        let mut ocr_items = Vec::new();
+        let mut ev_ids = Vec::new();
+
+        let mut j = i;
+        while j < record.segments.len() {
+            let s = &record.segments[j];
+            if j > i && (s.end_ms.saturating_sub(start_ms) > 15_000) {
+                break;
+            }
+            end_ms = end_ms.max(s.end_ms);
+            if !s.transcript.trim().is_empty() {
+                transcripts.push(s.transcript.trim().to_string());
+            }
+            if !s.visual_description.trim().is_empty() {
+                visual_descs.push(s.visual_description.trim().to_string());
+            }
+            for o in &s.ocr_text {
+                if !o.trim().is_empty() && !ocr_items.contains(o) {
+                    ocr_items.push(o.clone());
+                }
+            }
+            for eid in &s.evidence_ids {
+                if !ev_ids.contains(eid) {
+                    ev_ids.push(eid.clone());
+                }
+            }
+            j += 1;
+            let word_count: usize = transcripts
+                .iter()
+                .map(|t| t.split_whitespace().count())
+                .sum();
+            if end_ms.saturating_sub(start_ms) >= 5_000 && word_count >= 40 {
+                break;
+            }
+        }
+
+        let mut parts = Vec::new();
+        if !transcripts.is_empty() {
+            parts.push(format!("Speech: {}", transcripts.join(" ")));
+        }
+        if !ocr_items.is_empty() {
+            parts.push(format!("OCR: {}", ocr_items.join(" | ")));
+        }
+        if !visual_descs.is_empty() {
+            parts.push(format!("Visual: {}", visual_descs.join("; ")));
+        }
+        let fused = parts.join(" ");
+        if !fused.trim().is_empty() {
+            docs.push(RetrievalDocumentRow {
+                doc_id: format!(
+                    "{tenant_id}:{}:segment_fused:m{merged_idx}",
+                    record.video_id
+                ),
+                tenant_id: tenant_id.to_string(),
+                video_id: record.video_id.clone(),
+                parent_segment_id: Some(first.segment_id.clone()),
+                document_kind: "segment_fused".to_string(),
+                modality: "fused".to_string(),
+                normalized_text: normalize_search_text(&fused),
+                content: fused,
+                start_ms: Some(start_ms),
+                end_ms: Some(end_ms),
+                evidence_ids: ev_ids.clone(),
+                source_url: record.source_url.clone(),
+                certainty: "observed".to_string(),
+                model_version: model_ver.clone(),
+            });
+        }
+
+        if !ocr_items.is_empty() {
+            let ocr_content = ocr_items.join(" | ");
+            docs.push(RetrievalDocumentRow {
+                doc_id: format!("{tenant_id}:{}:segment_ocr:m{merged_idx}", record.video_id),
+                tenant_id: tenant_id.to_string(),
+                video_id: record.video_id.clone(),
+                parent_segment_id: Some(first.segment_id.clone()),
+                document_kind: "segment_ocr".to_string(),
+                modality: "ocr".to_string(),
+                normalized_text: normalize_search_text(&ocr_content),
+                content: ocr_content,
+                start_ms: Some(start_ms),
+                end_ms: Some(end_ms),
+                evidence_ids: ev_ids,
+                source_url: record.source_url.clone(),
+                certainty: "observed".to_string(),
+                model_version: model_ver.clone(),
+            });
+        }
+
+        merged_idx += 1;
+        i = j;
+    }
+
+    docs
+}
+
+fn insert_retrieval_documents_tx(
+    tx: &rusqlite::Transaction<'_>,
+    docs: &[RetrievalDocumentRow],
+) -> Result<()> {
+    let mut stmt = tx
+        .prepare(
+            "INSERT OR REPLACE INTO retrieval_documents (
+                doc_id, tenant_id, video_id, parent_segment_id, document_kind, modality,
+                content, normalized_text, start_ms, end_ms, evidence_ids_json, source_url,
+                certainty, index_version, model_version, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, ?14, datetime('now'))",
+        )
+        .map_err(|e| EngineError::Database(format!("prepare retrieval_doc insert: {e}")))?;
+
+    for d in docs {
+        let ev_json = serde_json::to_string(&d.evidence_ids).unwrap_or_else(|_| "[]".into());
+        stmt.execute(params![
+            d.doc_id,
+            d.tenant_id,
+            d.video_id,
+            d.parent_segment_id,
+            d.document_kind,
+            d.modality,
+            d.content,
+            d.normalized_text,
+            d.start_ms.map(|v| v as i64),
+            d.end_ms.map(|v| v as i64),
+            ev_json,
+            d.source_url,
+            d.certainty,
+            d.model_version,
+        ])
+        .map_err(|e| EngineError::Database(format!("insert retrieval_doc: {e}")))?;
+    }
+    Ok(())
+}
+
+fn bump_index_generation_tx(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    tx.execute(
+        "INSERT INTO index_meta(key, value) VALUES ('index_generation', '2')
+         ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)",
+        [],
+    )
+    .map_err(|e| EngineError::Database(format!("bump index_generation: {e}")))?;
+    Ok(())
 }
 
 pub fn f32_slice_to_le_bytes(vec: &[f32]) -> Vec<u8> {

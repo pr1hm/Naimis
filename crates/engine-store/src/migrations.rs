@@ -144,10 +144,42 @@ CREATE TABLE IF NOT EXISTS benchmark_runs (
 );
 "#;
 
+pub const MIGRATION_V2: &str = r#"
+CREATE TABLE IF NOT EXISTS retrieval_documents (
+    doc_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    video_id TEXT NOT NULL,
+    parent_segment_id TEXT,
+    document_kind TEXT NOT NULL,
+    modality TEXT NOT NULL,
+    content TEXT NOT NULL,
+    normalized_text TEXT NOT NULL,
+    start_ms INTEGER,
+    end_ms INTEGER,
+    evidence_ids_json TEXT NOT NULL,
+    source_url TEXT,
+    certainty TEXT NOT NULL DEFAULT 'observed',
+    index_version INTEGER NOT NULL DEFAULT 1,
+    model_version TEXT,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(video_id) REFERENCES videos(video_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_ret_docs_tenant_video ON retrieval_documents(tenant_id, video_id);
+CREATE INDEX IF NOT EXISTS idx_ret_docs_tenant_kind ON retrieval_documents(tenant_id, document_kind);
+CREATE INDEX IF NOT EXISTS idx_ret_docs_tenant_mod ON retrieval_documents(tenant_id, modality);
+
+CREATE TABLE IF NOT EXISTS index_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+INSERT OR IGNORE INTO index_meta(key, value) VALUES ('index_generation', '1');
+"#;
+
 pub fn apply_migrations(conn: &Connection) -> Result<()> {
     conn.execute_batch("PRAGMA foreign_keys = ON;")
         .map_err(|e| EngineError::Database(format!("pragma foreign_keys failed: {e}")))?;
-    // WAL mode if supported
     let _ = conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
 
     let applied: bool = conn
@@ -177,6 +209,16 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
             [],
         )
         .map_err(|e| EngineError::Database(format!("record migration v1: {e}")))?;
+    }
+
+    if current_ver < 2 {
+        conn.execute_batch(MIGRATION_V2)
+            .map_err(|e| EngineError::Database(format!("apply migration v2: {e}")))?;
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (2, datetime('now'))",
+            [],
+        )
+        .map_err(|e| EngineError::Database(format!("record migration v2: {e}")))?;
     }
 
     Ok(())

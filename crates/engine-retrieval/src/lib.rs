@@ -1,4 +1,10 @@
+pub mod candidates;
+pub mod citations;
+pub mod context;
 pub mod evaluate;
+pub mod fusion;
+pub mod query_plan;
+pub mod rerank;
 
 use rusqlite::params;
 use serde::Serialize;

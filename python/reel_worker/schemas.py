@@ -251,6 +251,23 @@ class QueryEmbeddingsResult(BaseModel):
     visual_model: Optional[str] = None
 
 
+class RerankScore(BaseModel):
+    doc_id: str
+    score: float
+
+
+class GeneratedAnswerResult(BaseModel):
+    status: str
+    answer: str
+    cited_ids: list[str] = Field(default_factory=list)
+    model_id: Optional[str] = None
+    synthetic: bool = False
+    generation_ms: Optional[float] = None
+    cold_start_ms: Optional[float] = None
+    peak_rss_mb: Optional[float] = None
+    peak_vram_mb: Optional[float] = None
+
+
 class WorkerResponse(BaseModel):
     protocol_version: int = WORKER_PROTOCOL_VERSION
     request_id: str
@@ -259,4 +276,6 @@ class WorkerResponse(BaseModel):
     error_message: Optional[str] = None
     video_record: Optional[VideoRecord] = None
     query_embeddings: Optional[QueryEmbeddingsResult] = None
+    rerank_scores: Optional[list[RerankScore]] = None
+    generated_answer: Optional[GeneratedAnswerResult] = None
     capabilities: Optional[dict[str, Any]] = None
