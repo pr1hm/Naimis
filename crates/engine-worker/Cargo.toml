@@ -1,0 +1,10 @@
+[package]
+name = "engine-worker"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+engine-core = { path = "../engine-core" }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }

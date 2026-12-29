@@ -1,0 +1,32 @@
+# Build & runtime artifacts
+/target/
+/.runtime/
+/.venv/
+/venv/
+/temp-tests/
+**/__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Outputs, caches, raw media, secrets
+/results/
+/outputs/
+/cache/
+/models/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.wav
+*.pcm
+.env
+.env.*
+*.pem
+*.key

@@ -1,0 +1,22 @@
+[package]
+name = "engine-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "reel-engine"
+path = "src/main.rs"
+
+[dependencies]
+clap = { workspace = true }
+ctrlc = { workspace = true }
+engine-core = { path = "../engine-core" }
+engine-ingest = { path = "../engine-ingest" }
+engine-media = { path = "../engine-media" }
+engine-retrieval = { path = "../engine-retrieval" }
+engine-store = { path = "../engine-store" }
+engine-worker = { path = "../engine-worker" }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+uuid = { workspace = true }

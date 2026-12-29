@@ -1,0 +1,2 @@
+{"query_id":"q001","query":"the black wireless microphone with charging case DJI Mic Mini","relevant_source_urls":["https://www.instagram.com/reel/EXAMPLE/"],"expected_entities":["DJI Mic Mini"],"expected_time_ranges_ms":[[0,3000]],"category":"product"}
+{"query_id":"q002","query":"green jacket and beige trousers","relevant_source_urls":["https://www.instagram.com/reel/EXAMPLE/"],"expected_entities":["green jacket","beige trousers"],"expected_time_ranges_ms":[[0,3000]],"category":"clothing"}

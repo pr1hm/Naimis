@@ -1,0 +1,50 @@
+[asr]
+model_id = "Systran/faster-whisper-small"
+revision = "main"
+license = "MIT"
+approx_size_mb = 500
+capabilities = ["multilingual_asr", "vad_timestamps"]
+prefer_safetensors = false
+trust_remote_code = false
+device_policy = "auto"
+
+[visual_encoder]
+model_id = "google/siglip-base-patch16-224"
+revision = "main"
+license = "Apache-2.0"
+approx_size_mb = 800
+capabilities = ["image_embedding", "paired_text_embedding"]
+prefer_safetensors = true
+trust_remote_code = false
+embedding_dim = 768
+device_policy = "auto"
+
+[ocr]
+backend = "rapidocr_onnxruntime"
+license = "Apache-2.0"
+approx_size_mb = 20
+capabilities = ["cpu_ocr", "bounding_boxes"]
+device_policy = "cpu"
+
+[vlm]
+model_id = "Qwen/Qwen2.5-VL-3B-Instruct"
+revision = "main"
+license = "Apache-2.0"
+approx_size_mb = 6500
+capabilities = ["multi_image_vlm", "structured_json"]
+prefer_safetensors = true
+trust_remote_code = false
+device_policy = "cuda_required"
+
+[text_embedding]
+model_id = "intfloat/multilingual-e5-small"
+revision = "main"
+license = "MIT"
+approx_size_mb = 470
+capabilities = ["multilingual_text_embedding"]
+prefer_safetensors = true
+trust_remote_code = false
+embedding_dim = 384
+query_prefix = "query: "
+passage_prefix = "passage: "
+device_policy = "auto"

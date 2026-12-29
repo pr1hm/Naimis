@@ -1,0 +1,17 @@
+profile = "local"
+device = "auto"
+tenant_id = "local-test"
+max_bytes = 157286400
+max_duration_sec = 180
+allowed_hosts = ["cdninstagram.com", "fbcdn.net", "authorized-media.example"]
+connect_timeout_sec = 10
+read_timeout_sec = 60
+max_redirects = 3
+max_retries = 2
+worker_timeout_sec = 300
+rrf_k = 60.0
+entity_boost = 0.25
+exact_id_boost = 0.50
+model_registry_path = "configs/model-registry.toml"
+ffmpeg_path = "ffmpeg"
+ffprobe_path = "ffprobe"

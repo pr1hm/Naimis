@@ -1,0 +1,15 @@
+[package]
+name = "engine-ingest"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+engine-core = { path = "../engine-core" }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
+tracing = { workspace = true }
+ureq = { workspace = true }
+url = { workspace = true }
+uuid = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

@@ -1,0 +1,4 @@
+# Example authorized input list (UTF-8)
+https://www.instagram.com/reel/EXAMPLE/
+../tests/fixtures/sample_reel_audio.mp4
+../tests/fixtures/sample_reel_silent.mp4

@@ -1,0 +1,9 @@
+[package]
+name = "engine-media"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+engine-core = { path = "../engine-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }

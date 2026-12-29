@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  rust-and-python-smoke:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install FFmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg -y
+      - name: Cargo fmt, clippy, test
+        run: |
+          cargo fmt --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace --locked
+      - name: Bootstrap smoke and run Python tests
+        run: |
+          python scripts/bootstrap.py --profile smoke --device cpu
+          .runtime/venv/bin/pytest python/tests -q || .runtime/venv/Scripts/pytest.exe python/tests -q
+      - name: End-to-end smoke fixture test
+        run: |
+          python scripts/generate_fixture.py
+          python scripts/run.py doctor --profile smoke --device cpu
+          python scripts/run.py ingest --input examples/urls.txt --manifest examples/media-manifest.example.jsonl --output-dir results-ci --profile smoke --device cpu --resume --limit 2
+          python scripts/run.py search --output-dir results-ci --query "green jacket and beige trousers" --top-k 5 --profile smoke --device cpu
+          python scripts/run.py stats --output-dir results-ci
+          python scripts/run.py export --output-dir results-ci
