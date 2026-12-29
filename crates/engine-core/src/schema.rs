@@ -38,15 +38,14 @@ impl std::fmt::Display for VideoStatus {
 }
 
 pub mod error_codes {
-    pub const AUTHORIZATION_REQUIRED: &str = "authorization_required";
     pub const SOURCE_UNAVAILABLE: &str = "source_unavailable";
-    pub const RATE_LIMITED: &str = "rate_limited";
-    pub const ACQUISITION_FAILED: &str = "acquisition_failed";
     pub const INVALID_MEDIA: &str = "invalid_media";
+    pub const LFS_OBJECT_MISSING: &str = "lfs_object_missing";
     pub const UNSUPPORTED_MEDIA_TYPE: &str = "unsupported_media_type";
     pub const INFERENCE_FAILED: &str = "inference_failed";
     pub const GPU_OUT_OF_MEMORY: &str = "gpu_out_of_memory";
     pub const INDEXING_FAILED: &str = "indexing_failed";
+    pub const REMOTE_DOWNLOAD_DISABLED: &str = "remote_download_disabled";
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -428,14 +427,6 @@ pub enum WorkerOp {
         hosted_endpoint: Option<String>,
         hosted_model: Option<String>,
     },
-    AcquireMedia {
-        source_url: String,
-        scratch_dir: String,
-        provider: String,
-        max_bytes: u64,
-        max_duration_sec: u64,
-        authorization_basis: String,
-    },
     Analyze {
         video_id: String,
         media_path: String,
@@ -485,6 +476,8 @@ pub struct ContextCitationInput {
     pub citation_id: String,
     pub video_id: String,
     pub source_url: Option<String>,
+    #[serde(default)]
+    pub filename: Option<String>,
     pub start_ms: Option<u64>,
     pub end_ms: Option<u64>,
     pub modality: String,
@@ -536,19 +529,6 @@ pub struct QueryEmbeddingsResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AcquiredMediaResult {
-    pub local_path: String,
-    pub sha256_hex: String,
-    pub size_bytes: u64,
-    #[serde(default)]
-    pub title: Option<String>,
-    #[serde(default)]
-    pub source_id: Option<String>,
-    #[serde(default)]
-    pub acquisition_ms: Option<f64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkerResponse {
     pub protocol_version: u32,
     pub request_id: String,
@@ -557,8 +537,6 @@ pub struct WorkerResponse {
     pub error_code: Option<String>,
     #[serde(default)]
     pub error_message: Option<String>,
-    #[serde(default)]
-    pub acquired_media: Option<AcquiredMediaResult>,
     #[serde(default)]
     pub video_record: Option<VideoRecord>,
     #[serde(default)]

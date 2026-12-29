@@ -10,7 +10,9 @@ In molab/marimo sessions, base Python (e.g., 3.13.11) is left untouched and loca
 
 The standalone `molab_bootstrap.py` clones the public GitHub repo into `.reel-runtime/repo`, runs repository bootstrap/doctor, processes the input list (e.g., `reels.txt`, passed via `--input`, never hardcoded) with `--resume`, and exports `reel-results/` plus ZIP. Unresolved reel permalinks remain `awaiting_media` with no unauthorized scraping.
 
-## Manual Ingestion Cell (Separate from Q&A)
+## Two-Repository Local Dataset Workflow
+
+In molab/marimo sessions, clone the `naimis` repository alongside your local video dataset repository. Generate `local-videos.txt` (one local video path per line) and process into `reel-results-local` so previous Instagram acquisition databases remain untouched:
 
 ```python
 import subprocess, sys
@@ -22,16 +24,15 @@ subprocess.run(
         "scripts/run.py",
         "ingest",
         "--input",
-        "reels.txt",
-        "--manifest",
-        "media.jsonl",
+        "local-videos.txt",
         "--output-dir",
-        "reel-results",
+        "reel-results-local",
         "--profile",
         "local",
         "--device",
-        "auto",
+        "cuda",
         "--resume",
+        "--retry-failed",
     ],
     check=False,
 )

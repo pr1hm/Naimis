@@ -67,37 +67,6 @@ impl std::fmt::Display for DeviceMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "kebab-case")]
-pub enum InstagramProviderMode {
-    #[default]
-    Disabled,
-    AuthorizedExtractor,
-}
-
-impl std::str::FromStr for InstagramProviderMode {
-    type Err = EngineError;
-
-    fn from_str(s: &str) -> Result<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "disabled" => Ok(Self::Disabled),
-            "authorized-extractor" | "authorized_extractor" => Ok(Self::AuthorizedExtractor),
-            other => Err(EngineError::Config(format!(
-                "unknown instagram provider mode: {other}"
-            ))),
-        }
-    }
-}
-
-impl std::fmt::Display for InstagramProviderMode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Disabled => write!(f, "disabled"),
-            Self::AuthorizedExtractor => write!(f, "authorized-extractor"),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EngineConfig {
@@ -122,8 +91,6 @@ pub struct EngineConfig {
     pub ffprobe_path: PathBuf,
     pub hosted_endpoint: Option<String>,
     pub hosted_model: Option<String>,
-    pub instagram_provider: InstagramProviderMode,
-    pub authorization_file: Option<PathBuf>,
 }
 
 impl Default for EngineConfig {
@@ -154,8 +121,6 @@ impl Default for EngineConfig {
             ffprobe_path: PathBuf::from("ffprobe"),
             hosted_endpoint: None,
             hosted_model: None,
-            instagram_provider: InstagramProviderMode::Disabled,
-            authorization_file: None,
         }
     }
 }

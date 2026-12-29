@@ -517,4 +517,48 @@ mod tests {
         assert_eq!(resp_t1.coverage.retrieved_videos, 2);
         assert!(!resp_t1.sources.is_empty());
     }
+
+    #[test]
+    fn ask_retrieves_local_video_by_filename_without_source_url() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        store
+            .upsert_source(
+                "src_local",
+                None,
+                Some("local"),
+                Some("Aarush_Fashion.mp4"),
+                Some("Aarush_Fashion.mp4"),
+            )
+            .unwrap();
+        let mut rec = make_record("v_local", "", "Linen Jacket", "Summer outfit review");
+        rec.source_url = None;
+        rec.platform = Some("local".to_string());
+        rec.title = Some("Aarush_Fashion.mp4".to_string());
+        store
+            .commit_video_record("t1", "src_local", "fp", &rec)
+            .unwrap();
+
+        let cfg = EngineConfig::default();
+        let mut svc = AskService::new();
+        let resp = svc
+            .ask(
+                &store,
+                &cfg,
+                None,
+                &AskOptions {
+                    query: "Aarush_Fashion.mp4".to_string(),
+                    tenant_id: "t1".to_string(),
+                    lexical_only: true,
+                    ..AskOptions::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(resp.status, "partial");
+        assert!(!resp.sources.is_empty());
+        assert_eq!(
+            resp.sources[0].filename.as_deref(),
+            Some("Aarush_Fashion.mp4")
+        );
+        assert!(resp.sources[0].source_url.is_none());
+    }
 }

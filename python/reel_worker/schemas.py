@@ -268,22 +268,12 @@ class GeneratedAnswerResult(BaseModel):
     peak_vram_mb: Optional[float] = None
 
 
-class AcquiredMediaResult(BaseModel):
-    local_path: str
-    sha256_hex: str
-    size_bytes: int
-    title: Optional[str] = None
-    source_id: Optional[str] = None
-    acquisition_ms: Optional[float] = None
-
-
 class WorkerResponse(BaseModel):
     protocol_version: int = WORKER_PROTOCOL_VERSION
     request_id: str
     ok: bool
     error_code: Optional[str] = None
     error_message: Optional[str] = None
-    acquired_media: Optional[AcquiredMediaResult] = None
     video_record: Optional[VideoRecord] = None
     query_embeddings: Optional[QueryEmbeddingsResult] = None
     rerank_scores: Optional[list[RerankScore]] = None

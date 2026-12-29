@@ -23,6 +23,8 @@ class DecodeResult:
     total_decoded_frames: int
     truncated: bool
     omissions: list[str]
+    audio_decode_ms: float = 0.0
+    visual_decode_ms: float = 0.0
 
 
 def decode_candidates_and_audio(
@@ -35,10 +37,12 @@ def decode_candidates_and_audio(
     ffmpeg_path: str = "ffmpeg",
 ) -> DecodeResult:
     """Decode candidate frames in a single pass via PyAV with bounded memory, and demux 16kHz mono WAV if audio exists."""
+    import time
     import av
     import numpy as np
 
     audio_wav_path: Optional[Path] = None
+    t_aud = time.monotonic()
     if has_audio:
         wav_out = scratch_dir / "audio_16k.wav"
         cmd = [
@@ -62,7 +66,9 @@ def decode_candidates_and_audio(
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
         if proc.returncode == 0 and wav_out.exists() and wav_out.stat().st_size > 44:
             audio_wav_path = wav_out
+    audio_decode_ms = (time.monotonic() - t_aud) * 1000.0 if has_audio else 0.0
 
+    t_vis = time.monotonic()
     candidates: list[CandidateFrame] = []
     omissions: list[str] = []
     total_decoded = 0
@@ -127,4 +133,6 @@ def decode_candidates_and_audio(
         total_decoded_frames=total_decoded,
         truncated=truncated,
         omissions=omissions,
+        audio_decode_ms=audio_decode_ms,
+        visual_decode_ms=(time.monotonic() - t_vis) * 1000.0,
     )

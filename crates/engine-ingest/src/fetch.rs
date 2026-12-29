@@ -42,6 +42,16 @@ pub struct FetchedMedia {
     pub content_type: Option<String>,
 }
 
+pub fn is_git_lfs_pointer(path: &Path) -> Result<bool> {
+    let mut file = std::fs::File::open(path)?;
+    let mut buf = [0u8; 64];
+    let n = file.read(&mut buf)?;
+    let head = String::from_utf8_lossy(&buf[..n]);
+    Ok(head
+        .trim_start_matches('\u{FEFF}')
+        .starts_with("version https://git-lfs.github.com/spec/v1"))
+}
+
 pub fn hash_file_sha256(path: &Path, max_bytes: u64) -> Result<(String, u64)> {
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
@@ -235,5 +245,26 @@ pub fn cleanup_abandoned_scratch(scratch_root: &Path) {
                 let _ = std::fs::remove_file(&p);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn detects_git_lfs_pointer_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let lfs_path = dir.path().join("pointer.mp4");
+        let mut f = std::fs::File::create(&lfs_path).unwrap();
+        writeln!(f, "version https://git-lfs.github.com/spec/v1").unwrap();
+        writeln!(f, "oid sha256:1234567890abcdef").unwrap();
+        writeln!(f, "size 102400").unwrap();
+        assert!(is_git_lfs_pointer(&lfs_path).unwrap());
+
+        let real_path = dir.path().join("real.mp4");
+        std::fs::write(&real_path, b"\x00\x00\x00\x18ftypmp42").unwrap();
+        assert!(!is_git_lfs_pointer(&real_path).unwrap());
     }
 }

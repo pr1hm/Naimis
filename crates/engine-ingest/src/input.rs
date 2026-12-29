@@ -236,4 +236,22 @@ mod tests {
             _ => panic!("expected LocalPath"),
         }
     }
+
+    #[test]
+    fn parses_spaces_unicode_and_duplicate_local_paths() {
+        let content = "\n  videos/Creator ｜ Men’s Fashion_ABC.mp4  \nvideos/Creator ｜ Men’s Fashion_ABC.mp4\n/abs/path/with spaces/clip.mov\n";
+        let base = Path::new("/dataset");
+        let parsed = parse_input_str(content, base);
+        assert_eq!(parsed.duplicate_count, 1);
+        assert_eq!(parsed.entries.len(), 2);
+        match &parsed.entries[0].kind {
+            InputKind::LocalPath { resolved_path, .. } => {
+                assert_eq!(
+                    resolved_path,
+                    &base.join("videos/Creator ｜ Men’s Fashion_ABC.mp4")
+                );
+            }
+            _ => panic!("expected LocalPath"),
+        }
+    }
 }

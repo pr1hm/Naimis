@@ -24,20 +24,19 @@ Interactive warm local Q&A REPL (no exposed ports):
 python scripts/run.py chat --output-dir results --profile local --device auto
 ```
 
-## Real Local GPU Mode (Linux / molab / NVIDIA GPU)
+## Real Local GPU Mode (Two-Repository Dataset Workflow)
 
 `scripts/bootstrap.py` automatically provisions an isolated Python 3.12 runtime via `uv` (never modifying your base Python 3.13+ notebook environment), installs Rust in user-space (`.runtime/cargo`) if `cargo` is missing, detects GPU compute capability (selecting CUDA 12.8 PyTorch wheels for Blackwell GPUs), and verifies real CUDA tensor execution plus CTranslate2 CUDA compatibility.
+
+Remote video downloading is disabled in this testing milestone; supply local video files (via `local-videos.txt` or `--manifest`) into a dedicated output directory such as `reel-results-local`:
 
 ```bash
 python scripts/bootstrap.py --profile local --device cuda
 python scripts/run.py doctor --profile local --device cuda
-python scripts/run.py ingest --input /path/urls.txt --manifest /path/media.jsonl --output-dir /path/results --profile local --device cuda --resume --retry-failed
-```
-
-Optional authorized Instagram acquisition (disabled by default; requires explicit `--authorization-file` JSONL with documented permission basis):
-
-```bash
-python scripts/run.py ingest --input /path/urls.txt --output-dir /path/results --profile local --device cuda --instagram-provider authorized-extractor --authorization-file examples/authorization.example.jsonl --resume --retry-failed
+python scripts/run.py ingest --input local-videos.txt --output-dir reel-results-local --profile local --device cuda --resume --retry-failed
+python scripts/run.py search --output-dir reel-results-local --query "The wireless microphone for vlogging" --top-k 10
+python scripts/run.py ask --output-dir reel-results-local --query "What useful products have I saved?" --profile local --device cuda --top-k 8 --json
+python scripts/run.py export --output-dir reel-results-local
 ```
 
 ## Documentation

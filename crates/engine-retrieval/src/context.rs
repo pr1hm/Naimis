@@ -61,6 +61,7 @@ pub fn build_context_packet(
             citation_id: cid,
             video_id: fc.video_id.clone(),
             source_url: fc.source_url.clone(),
+            filename: fc.title.clone(),
             start_ms: fc.start_ms,
             end_ms: fc.end_ms,
             modality: fc.modality.clone(),

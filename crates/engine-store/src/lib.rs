@@ -440,12 +440,17 @@ impl SqliteStore {
             .map_err(|e| EngineError::Database(format!("insert claim: {e}")))?;
         }
 
-        if !record.summary.trim().is_empty() {
-            let sum_text = format!("{} {}", record.summary, record.topics.join(" "));
+        if !record.summary.trim().is_empty() || record.title.is_some() {
+            let sum_text = format!(
+                "{} {} {}",
+                record.title.as_deref().unwrap_or(""),
+                record.summary,
+                record.topics.join(" ")
+            );
             tx.execute(
                 "INSERT INTO fts_documents (video_id, tenant_id, doc_type, source_ref, start_ms, end_ms, content)
                  VALUES (?1, ?2, 'summary', 'summary', NULL, NULL, ?3)",
-                params![record.video_id, tenant_id, sum_text],
+                params![record.video_id, tenant_id, sum_text.trim()],
             )
             .map_err(|e| EngineError::Database(format!("insert fts summary: {e}")))?;
         }

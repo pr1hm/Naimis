@@ -6,14 +6,14 @@ use std::time::Instant;
 
 use engine_core::traits::{MediaProber, WorkerClient};
 use engine_core::{
-    error_codes, ChatTurn, DeviceMode, EngineConfig, EngineError, ExitCode, InstagramProviderMode,
-    Profile, Result, VideoStatus,
+    error_codes, ChatTurn, DeviceMode, EngineConfig, EngineError, ExitCode, Profile, Result,
+    VideoStatus,
 };
 use engine_ingest::fetch::cleanup_abandoned_scratch;
 use engine_ingest::manifest::ManifestTarget;
 use engine_ingest::{
-    fetch_https_media, hash_file_sha256, parse_input_list, AuthorizationRegistry, InputKind,
-    SourceManifest, TempMediaGuard,
+    hash_file_sha256, is_git_lfs_pointer, parse_input_list, InputKind, SourceManifest,
+    TempMediaGuard,
 };
 use engine_media::FfmpegMediaProber;
 use engine_rag::{AskOptions, AskResponse, AskService};
@@ -69,10 +69,6 @@ enum Commands {
         tenant_id: Option<String>,
         #[arg(long)]
         fail_fast: bool,
-        #[arg(long)]
-        instagram_provider: Option<InstagramProviderMode>,
-        #[arg(long)]
-        authorization_file: Option<PathBuf>,
     },
     Search {
         #[arg(long)]
@@ -298,8 +294,6 @@ fn run_cli(cli: Cli, interrupted: &AtomicBool) -> Result<ExitCode> {
             config,
             tenant_id,
             fail_fast,
-            instagram_provider,
-            authorization_file,
         } => {
             let mut cfg = EngineConfig::load(config.as_deref())?;
             if let Some(p) = profile {
@@ -317,27 +311,6 @@ fn run_cli(cli: Cli, interrupted: &AtomicBool) -> Result<ExitCode> {
             if let Some(mb) = max_bytes {
                 cfg.max_bytes = mb;
             }
-            if let Some(ip) = instagram_provider {
-                cfg.instagram_provider = ip;
-            }
-            if let Some(af) = authorization_file {
-                cfg.authorization_file = Some(af);
-            }
-
-            let loaded_auth = if cfg.instagram_provider
-                == InstagramProviderMode::AuthorizedExtractor
-            {
-                let auth_path = cfg.authorization_file.as_deref().ok_or_else(|| {
-                    EngineError::Config(
-                        "--authorization-file is required when --instagram-provider authorized-extractor is enabled".to_string(),
-                    )
-                })?;
-                Some(AuthorizationRegistry::load(auth_path)?)
-            } else if let Some(auth_path) = cfg.authorization_file.as_deref() {
-                Some(AuthorizationRegistry::load(auth_path)?)
-            } else {
-                None
-            };
 
             let parsed_list = parse_input_list(&input)?;
             let loaded_manifest = if let Some(mpath) = manifest.as_deref() {
@@ -390,12 +363,17 @@ fn run_cli(cli: Cli, interrupted: &AtomicBool) -> Result<ExitCode> {
                         source_id.clone(),
                         None,
                     ),
-                    InputKind::LocalPath { .. } => (
-                        None::<String>,
-                        Some("local".to_string()),
-                        None::<String>,
-                        None::<String>,
-                    ),
+                    InputKind::LocalPath { resolved_path, .. } => {
+                        let fname = resolved_path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned());
+                        (
+                            None::<String>,
+                            Some("local".to_string()),
+                            fname.clone(),
+                            fname,
+                        )
+                    }
                     InputKind::Malformed { .. } => (
                         None::<String>,
                         None::<String>,
@@ -443,7 +421,6 @@ fn run_cli(cli: Cli, interrupted: &AtomicBool) -> Result<ExitCode> {
                 let res = process_single_entry(
                     entry,
                     loaded_manifest.as_ref(),
-                    loaded_auth.as_ref(),
                     &cfg,
                     &prober,
                     &mut worker,
@@ -457,6 +434,7 @@ fn run_cli(cli: Cli, interrupted: &AtomicBool) -> Result<ExitCode> {
 
                 match res {
                     Ok(mut record) => {
+                        let t_idx = Instant::now();
                         record.metrics.total_wall_ms = item_start.elapsed().as_secs_f64() * 1000.0;
                         store.commit_video_record(
                             &cfg.tenant_id,
@@ -464,6 +442,11 @@ fn run_cli(cli: Cli, interrupted: &AtomicBool) -> Result<ExitCode> {
                             &recipe_fp,
                             &record,
                         )?;
+                        let idx_ms = t_idx.elapsed().as_secs_f64() * 1000.0;
+                        record
+                            .metrics
+                            .stage_durations_ms
+                            .insert("indexing".to_string(), idx_ms);
                         if record.status == VideoStatus::Complete {
                             completed_count += 1;
                         } else {
@@ -476,7 +459,7 @@ fn run_cli(cli: Cli, interrupted: &AtomicBool) -> Result<ExitCode> {
                             &entry.canonical_source_id,
                             &recipe_fp,
                             VideoStatus::AwaitingMedia,
-                            Some(error_codes::AUTHORIZATION_REQUIRED),
+                            Some(error_codes::REMOTE_DOWNLOAD_DISABLED),
                             Some(&msg),
                             false,
                         )?;
@@ -865,10 +848,14 @@ fn print_human_ask_response(resp: &AskResponse) {
                 }
                 _ => "no-ts".to_string(),
             };
-            let url = s.source_url.as_deref().unwrap_or("local-media");
+            let loc = s
+                .source_url
+                .as_deref()
+                .or(s.filename.as_deref())
+                .unwrap_or("local-media");
             println!(
                 "  [{}] {} | {} | {} ({}) | {}",
-                s.citation_id, s.video_id, url, ts, s.modality, s.certainty
+                s.citation_id, s.video_id, loc, ts, s.modality, s.certainty
             );
         }
     }
@@ -882,6 +869,7 @@ fn print_human_ask_response(resp: &AskResponse) {
 
 enum ItemOutcome {
     AwaitingMedia(String),
+    #[allow(dead_code)]
     UnsupportedMedia(String),
     Failed(String, String),
 }
@@ -890,7 +878,6 @@ enum ItemOutcome {
 fn process_single_entry(
     entry: &engine_ingest::InputEntry,
     manifest: Option<&SourceManifest>,
-    auth_registry: Option<&AuthorizationRegistry>,
     cfg: &EngineConfig,
     prober: &FfmpegMediaProber,
     worker: &mut Option<SubprocessWorker>,
@@ -898,32 +885,50 @@ fn process_single_entry(
     python_dir: &Path,
     item_scratch: &Path,
 ) -> std::result::Result<engine_core::VideoRecord, ItemOutcome> {
-    let mut acquisition_ms: Option<f64> = None;
+    let local_validation_ms: Option<f64>;
+    let sha256_ms: Option<f64>;
     let (media_guard, content_hash, source_url, platform, source_id, title, mut retries) =
         match &entry.kind {
             InputKind::Malformed { reason } => {
                 return Err(ItemOutcome::Failed(
-                    "malformed_input".to_string(),
+                    error_codes::INVALID_MEDIA.to_string(),
                     reason.clone(),
                 ));
             }
             InputKind::LocalPath { resolved_path, .. } => {
+                let t_val = Instant::now();
                 if !resolved_path.exists() {
                     return Err(ItemOutcome::Failed(
-                        "missing_local_file".to_string(),
+                        error_codes::SOURCE_UNAVAILABLE.to_string(),
                         format!("local media not found: {}", resolved_path.display()),
                     ));
                 }
+                if is_git_lfs_pointer(resolved_path).unwrap_or(false) {
+                    return Err(ItemOutcome::Failed(
+                        error_codes::LFS_OBJECT_MISSING.to_string(),
+                        format!(
+                            "Git LFS pointer file detected (actual video missing): {}",
+                            resolved_path.display()
+                        ),
+                    ));
+                }
+                local_validation_ms = Some(t_val.elapsed().as_secs_f64() * 1000.0);
+
+                let t_hash = Instant::now();
                 let (hash, _) = hash_file_sha256(resolved_path, cfg.max_bytes).map_err(|e| {
-                    ItemOutcome::Failed("media_validation".to_string(), e.to_string())
+                    ItemOutcome::Failed(error_codes::INVALID_MEDIA.to_string(), e.to_string())
                 })?;
+                sha256_ms = Some(t_hash.elapsed().as_secs_f64() * 1000.0);
+                let fname = resolved_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned());
                 (
                     TempMediaGuard::borrowed(resolved_path.clone()),
                     hash,
                     None,
                     Some("local".to_string()),
-                    None,
-                    None,
+                    fname.clone(),
+                    fname,
                     0u32,
                 )
             }
@@ -936,140 +941,64 @@ fn process_single_entry(
                 if let Some(m) = manifest.and_then(|m| m.get(canonical_url)) {
                     match &m.target {
                         ManifestTarget::LocalPath(lp) => {
+                            let t_val = Instant::now();
                             if !lp.exists() {
                                 return Err(ItemOutcome::AwaitingMedia(format!(
                                     "manifest local_path not found: {}",
                                     lp.display()
                                 )));
                             }
+                            if is_git_lfs_pointer(lp).unwrap_or(false) {
+                                return Err(ItemOutcome::Failed(
+                                    error_codes::LFS_OBJECT_MISSING.to_string(),
+                                    format!(
+                                        "Git LFS pointer file detected (actual video missing): {}",
+                                        lp.display()
+                                    ),
+                                ));
+                            }
+                            local_validation_ms = Some(t_val.elapsed().as_secs_f64() * 1000.0);
+
+                            let t_hash = Instant::now();
                             let (hash, _) = hash_file_sha256(lp, cfg.max_bytes).map_err(|e| {
-                                ItemOutcome::Failed("media_validation".to_string(), e.to_string())
+                                ItemOutcome::Failed(
+                                    error_codes::INVALID_MEDIA.to_string(),
+                                    e.to_string(),
+                                )
                             })?;
+                            sha256_ms = Some(t_hash.elapsed().as_secs_f64() * 1000.0);
+                            let fname = lp.file_name().map(|n| n.to_string_lossy().into_owned());
                             (
                                 TempMediaGuard::borrowed(lp.clone()),
                                 hash,
                                 Some(canonical_url.clone()),
                                 platform.clone(),
                                 m.source_id.clone().or_else(|| source_id.clone()),
-                                m.title.clone(),
+                                m.title.clone().or(fname),
                                 0u32,
                             )
                         }
-                        ManifestTarget::MediaUrl(mu) => {
-                            let (fetched, r) =
-                                fetch_https_media(mu, item_scratch, cfg).map_err(|e| {
-                                    ItemOutcome::Failed("fetch_error".to_string(), e.to_string())
-                                })?;
-                            (
-                                fetched.guard,
-                                fetched.sha256_hex,
-                                Some(canonical_url.clone()),
-                                platform.clone(),
-                                m.source_id.clone().or_else(|| source_id.clone()),
-                                m.title.clone(),
-                                r,
-                            )
+                        ManifestTarget::MediaUrl(_) => {
+                            return Err(ItemOutcome::AwaitingMedia(format!(
+                                "remote media_url downloading is disabled in this local testing milestone for '{canonical_url}'; supply a local_path in manifest"
+                            )));
                         }
                     }
                 } else {
-                    // Check if the URL itself is an authorized direct media URL or authorized Instagram permalink
-                    if platform.as_deref() == Some("instagram") {
-                        if cfg.instagram_provider != InstagramProviderMode::AuthorizedExtractor {
-                            return Err(ItemOutcome::AwaitingMedia(format!(
-                                "unresolved Instagram permalink '{canonical_url}': provide --manifest or enable --instagram-provider authorized-extractor with --authorization-file"
-                            )));
-                        }
-                        let reg = auth_registry.ok_or_else(|| {
-                            ItemOutcome::AwaitingMedia(format!(
-                                "no --authorization-file loaded for '{canonical_url}'"
-                            ))
-                        })?;
-                        let auth_rec = reg
-                            .verify(canonical_url)
-                            .map_err(ItemOutcome::AwaitingMedia)?;
-
-                        if worker.is_none() {
-                            let w = SubprocessWorker::spawn(
-                                python_exe.to_path_buf(),
-                                python_dir.to_path_buf(),
-                                cfg.clone(),
-                            )
-                            .map_err(|e| {
-                                ItemOutcome::Failed(
-                                    error_codes::ACQUISITION_FAILED.to_string(),
-                                    e.to_string(),
-                                )
-                            })?;
-                            *worker = Some(w);
-                        }
-                        let w = worker.as_mut().unwrap();
-                        let acq = w
-                            .acquire_media(
-                                canonical_url,
-                                item_scratch,
-                                &cfg.instagram_provider.to_string(),
-                                cfg.max_bytes,
-                                cfg.max_duration_sec,
-                                &auth_rec.basis,
-                            )
-                            .map_err(|e| {
-                                let msg = e.to_string();
-                                if msg.contains("[unsupported_media_type]") {
-                                    ItemOutcome::UnsupportedMedia(msg)
-                                } else if msg.contains("[authorization_required]") {
-                                    ItemOutcome::AwaitingMedia(msg)
-                                } else if msg.contains("[rate_limited]") {
-                                    ItemOutcome::Failed(error_codes::RATE_LIMITED.to_string(), msg)
-                                } else if msg.contains("[source_unavailable]") {
-                                    ItemOutcome::Failed(
-                                        error_codes::SOURCE_UNAVAILABLE.to_string(),
-                                        msg,
-                                    )
-                                } else if msg.contains("[invalid_media]") {
-                                    ItemOutcome::Failed(error_codes::INVALID_MEDIA.to_string(), msg)
-                                } else {
-                                    ItemOutcome::Failed(
-                                        error_codes::ACQUISITION_FAILED.to_string(),
-                                        msg,
-                                    )
-                                }
-                            })?;
-
-                        acquisition_ms = acq.acquisition_ms;
-                        (
-                            TempMediaGuard::new_owned(PathBuf::from(acq.local_path)),
-                            acq.sha256_hex,
-                            Some(canonical_url.clone()),
-                            platform.clone(),
-                            acq.source_id.or_else(|| source_id.clone()),
-                            acq.title,
-                            0u32,
-                        )
-                    } else {
-                        let (fetched, r) = fetch_https_media(canonical_url, item_scratch, cfg)
-                            .map_err(|e| {
-                                ItemOutcome::Failed(
-                                    error_codes::ACQUISITION_FAILED.to_string(),
-                                    e.to_string(),
-                                )
-                            })?;
-                        (
-                            fetched.guard,
-                            fetched.sha256_hex,
-                            Some(canonical_url.clone()),
-                            platform.clone(),
-                            source_id.clone(),
-                            None,
-                            r,
-                        )
-                    }
+                    return Err(ItemOutcome::AwaitingMedia(format!(
+                        "remote video downloading is disabled in this local testing milestone for '{canonical_url}'; provide a local_path via --manifest or a local video path"
+                    )));
                 }
             }
         };
 
+    let t_probe = Instant::now();
     let probe = prober
         .probe(media_guard.path())
-        .map_err(|e| ItemOutcome::Failed("probe_error".to_string(), e.to_string()))?;
+        .map_err(|e| ItemOutcome::Failed(error_codes::INVALID_MEDIA.to_string(), e.to_string()))?;
+    let probe_ms = t_probe.elapsed().as_secs_f64() * 1000.0;
+    let mut local_validation_ms = Some(local_validation_ms.unwrap_or(0.0) + probe_ms);
+    let _ = &mut local_validation_ms;
 
     if worker.is_none() {
         let w = SubprocessWorker::spawn(
@@ -1103,11 +1032,17 @@ fn process_single_entry(
 
     retries += record.metrics.retries;
     record.metrics.retries = retries;
-    if let Some(acq_ms) = acquisition_ms {
+    if let Some(v_ms) = local_validation_ms {
         record
             .metrics
             .stage_durations_ms
-            .insert("acquisition".to_string(), acq_ms);
+            .insert("local_validation".to_string(), v_ms);
+    }
+    if let Some(s_ms) = sha256_ms {
+        record
+            .metrics
+            .stage_durations_ms
+            .insert("sha256".to_string(), s_ms);
     }
     Ok(record)
 }

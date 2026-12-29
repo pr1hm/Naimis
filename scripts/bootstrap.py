@@ -361,6 +361,13 @@ def install_python_deps(
         cmd.extend(["-c", str(constraints)])
     cmd.extend(["-e", f"{REPO_ROOT / 'python'}[{extra}]"])
     run_checked(cmd, env=env)
+    # Remove deprecated yt-dlp from existing venv without rebuilding environment
+    subprocess.run(
+        [str(uv_exe), "pip", "uninstall", "--python", str(py), "yt-dlp"],
+        env=env,
+        capture_output=True,
+        check=False,
+    )
 
 
 def verify_ml_runtime(py: Path, profile: str, device: str) -> dict[str, Any]:
@@ -374,7 +381,7 @@ import importlib.metadata, json, sys
 pkgs = [
     "pydantic", "torch", "torchvision", "transformers", "accelerate",
     "sentence-transformers", "faster-whisper", "ctranslate2",
-    "onnxruntime", "rapidocr-onnxruntime", "av", "qwen-vl-utils", "yt-dlp",
+    "onnxruntime", "rapidocr-onnxruntime", "av", "qwen-vl-utils",
 ]
 versions = {}
 for p in pkgs:
@@ -562,7 +569,6 @@ def main() -> int:
         "cargo_home": str(CARGO_HOME_DIR) if CARGO_HOME_DIR.exists() else None,
         "gpu": gpu_info,
         "cuda_backend": cuda_plan["cuda_backend"],
-        "yt_dlp_version": ml_info.get("versions", {}).get("yt-dlp"),
         "ml_verification": ml_info,
         "probes": probes,
     }

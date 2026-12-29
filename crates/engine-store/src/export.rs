@@ -61,7 +61,7 @@ pub fn export_snapshot_and_reports(
     let videos = store.list_videos(tenant_id)?;
     let mut results_buf = String::new();
     let mut metrics_buf = String::from(
-        "video_id,status,duration_ms,total_wall_ms,cold_model_load_ms,device_used,candidate_frames,selected_frames,entities_count,evidence_count\n",
+        "video_id,status,duration_ms,total_wall_ms,rtf,cold_model_load_ms,local_validation_ms,sha256_ms,indexing_ms,device_used,candidate_frames,selected_frames,entities_count,evidence_count\n",
     );
     let mut wall_times: Vec<f64> = Vec::new();
     let mut rtf_values: Vec<f64> = Vec::new();
@@ -80,13 +80,32 @@ pub fn export_snapshot_and_reports(
             .cold_model_load_ms
             .map(|c| format!("{c:.2}"))
             .unwrap_or_else(|| "NA".to_string());
+        let rtf = if v.duration_ms > 0 && v.metrics.total_wall_ms > 0.0 {
+            Some(v.metrics.total_wall_ms / (v.duration_ms as f64))
+        } else {
+            None
+        };
+        let rtf_str = rtf
+            .map(|r| format!("{r:.4}"))
+            .unwrap_or_else(|| "NA".to_string());
+        let fmt_stage = |k: &str| -> String {
+            v.metrics
+                .stage_durations_ms
+                .get(k)
+                .map(|x| format!("{x:.2}"))
+                .unwrap_or_else(|| "NA".to_string())
+        };
         metrics_buf.push_str(&format!(
-            "{},{},{},{:.2},{},{},{},{},{},{}\n",
+            "{},{},{},{:.2},{},{},{},{},{},{},{},{},{},{}\n",
             v.video_id,
             v.status,
             v.duration_ms,
             v.metrics.total_wall_ms,
+            rtf_str,
             cold_str,
+            fmt_stage("local_validation"),
+            fmt_stage("sha256"),
+            fmt_stage("indexing"),
             v.metrics.device_used,
             v.coverage.candidate_frames,
             v.coverage.selected_frames,
@@ -96,8 +115,8 @@ pub fn export_snapshot_and_reports(
 
         if v.metrics.total_wall_ms > 0.0 {
             wall_times.push(v.metrics.total_wall_ms);
-            if v.duration_ms > 0 {
-                rtf_values.push(v.metrics.total_wall_ms / (v.duration_ms as f64));
+            if let Some(r) = rtf {
+                rtf_values.push(r);
             }
         }
     }
