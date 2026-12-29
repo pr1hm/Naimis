@@ -32,3 +32,4 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 ureq = { version = "2.10", features = ["tls"] }
 url = "2.5"
 uuid = { version = "1.10", features = ["v4"] }
+zip = { version = "2.2", default-features = false, features = ["deflate"] }

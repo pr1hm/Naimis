@@ -337,12 +337,19 @@ def ensure_rust_toolchain() -> tuple[str, str, dict[str, str]]:
     return rustc_ver, cargo_ver, env
 
 
-def install_python_deps(uv_exe: Path, py: Path, profile: str, device: str, cuda_plan: dict[str, Any]) -> None:
+def install_python_deps(
+    uv_exe: Path,
+    py: Path,
+    profile: str,
+    device: str,
+    cuda_plan: dict[str, Any],
+    install_torch: bool = True,
+) -> None:
     env = project_env()
     extra = profile if profile in ("smoke", "local", "hosted") else "smoke"
     constraints = REPO_ROOT / "python" / "constraints-local.txt"
 
-    if profile in ("local", "hosted"):
+    if profile in ("local", "hosted") and install_torch:
         torch_pkgs = cuda_plan["packages"]
         torch_cmd = [str(uv_exe), "pip", "install", "--python", str(py), *torch_pkgs]
         if cuda_plan.get("index_url") and device in ("auto", "cuda"):
@@ -367,7 +374,7 @@ import importlib.metadata, json, sys
 pkgs = [
     "pydantic", "torch", "torchvision", "transformers", "accelerate",
     "sentence-transformers", "faster-whisper", "ctranslate2",
-    "onnxruntime", "rapidocr-onnxruntime", "av", "qwen-vl-utils",
+    "onnxruntime", "rapidocr-onnxruntime", "av", "qwen-vl-utils", "yt-dlp",
 ]
 versions = {}
 for p in pkgs:
@@ -440,17 +447,46 @@ def build_rust_release(env: dict[str, str]) -> Path:
     return bin_path
 
 
-def compute_fingerprint(profile: str, device: str, py_ver: str, cuda_backend: str) -> str:
+def compute_rust_fingerprint() -> str:
     h = hashlib.sha256()
-    h.update(f"{profile}:{device}:{py_ver}:{cuda_backend}".encode("utf-8"))
-    for p in (
-        REPO_ROOT / "python" / "pyproject.toml",
-        REPO_ROOT / "python" / "constraints-local.txt",
-        REPO_ROOT / "Cargo.lock",
-    ):
+    for p in (REPO_ROOT / "Cargo.toml", REPO_ROOT / "Cargo.lock"):
+        if p.exists():
+            h.update(p.read_bytes())
+    crates_dir = REPO_ROOT / "crates"
+    if crates_dir.exists():
+        for src in sorted(crates_dir.rglob("*")):
+            if src.is_file() and src.suffix in (".rs", ".toml"):
+                h.update(str(src.relative_to(REPO_ROOT)).encode("utf-8"))
+                h.update(src.read_bytes())
+    return h.hexdigest()[:16]
+
+
+def compute_python_deps_fingerprint(profile: str) -> str:
+    h = hashlib.sha256()
+    h.update(profile.encode("utf-8"))
+    for p in (REPO_ROOT / "python" / "pyproject.toml", REPO_ROOT / "python" / "constraints-local.txt"):
         if p.exists():
             h.update(p.read_bytes())
     return h.hexdigest()[:16]
+
+
+def compute_torch_fingerprint(profile: str, device: str, py_ver: str, cuda_plan: dict[str, Any]) -> str:
+    h = hashlib.sha256()
+    h.update(f"{profile}:{device}:{py_ver}:{cuda_plan['cuda_backend']}:{','.join(cuda_plan['packages'])}".encode("utf-8"))
+    return h.hexdigest()[:16]
+
+
+def get_git_commit() -> Optional[str]:
+    git = shutil.which("git")
+    if not git:
+        return None
+    try:
+        proc = subprocess.run([git, "rev-parse", "HEAD"], cwd=str(REPO_ROOT), capture_output=True, text=True, check=False)
+        if proc.returncode == 0:
+            return proc.stdout.strip()
+    except Exception:
+        pass
+    return None
 
 
 def main() -> int:
@@ -476,30 +512,43 @@ def main() -> int:
 
     uv_exe = ensure_uv()
     py, py_ver = ensure_compatible_venv(uv_exe)
-    fp = compute_fingerprint(args.profile, args.device, py_ver, cuda_plan["cuda_backend"])
 
+    rust_fp = compute_rust_fingerprint()
+    py_fp = compute_python_deps_fingerprint(args.profile)
+    torch_fp = compute_torch_fingerprint(args.profile, args.device, py_ver, cuda_plan)
+    combined_fp = f"{rust_fp}:{py_fp}:{torch_fp}"
+
+    existing: dict[str, Any] = {}
     if RUNTIME_JSON.exists() and not args.force:
         try:
             existing = json.loads(RUNTIME_JSON.read_text(encoding="utf-8"))
-            if (
-                existing.get("fingerprint") == fp
-                and Path(existing.get("binary", "")).exists()
-                and Path(existing.get("python", "")).exists()
-                and is_supported_py(probe_python_version(existing["python"]))
-            ):
-                print(f"Runtime already bootstrapped and verified ({args.profile}/{args.device}, Python {py_ver}). Use --force to rebuild.")
-                return 0
         except Exception:
-            pass
+            existing = {}
+
+    bin_exists = Path(existing.get("binary", "")).exists()
+    py_valid = Path(existing.get("python", "")).exists() and is_supported_py(probe_python_version(existing["python"]))
+
+    if existing.get("fingerprint") == combined_fp and bin_exists and py_valid:
+        print(f"Runtime already bootstrapped and verified ({args.profile}/{args.device}, Python {py_ver}). Use --force to rebuild.")
+        return 0
+
+    need_rust = args.force or not bin_exists or existing.get("rust_source_fingerprint") != rust_fp
+    need_py = args.force or not py_valid or existing.get("python_deps_fingerprint") != py_fp or existing.get("torch_cuda_fingerprint") != torch_fp
+    need_torch = args.force or not py_valid or existing.get("torch_cuda_fingerprint") != torch_fp
 
     rustc_ver, cargo_ver, rust_env = ensure_rust_toolchain()
-    install_python_deps(uv_exe, py, args.profile, args.device, cuda_plan)
+    if need_py:
+        install_python_deps(uv_exe, py, args.profile, args.device, cuda_plan, install_torch=need_torch)
     ml_info = verify_ml_runtime(py, args.profile, args.device)
-    bin_path = build_rust_release(rust_env)
+    bin_path = build_rust_release(rust_env) if need_rust else Path(existing["binary"])
 
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     runtime_cfg = {
-        "fingerprint": fp,
+        "fingerprint": combined_fp,
+        "git_commit": get_git_commit(),
+        "rust_source_fingerprint": rust_fp,
+        "python_deps_fingerprint": py_fp,
+        "torch_cuda_fingerprint": torch_fp,
         "profile": args.profile,
         "device": args.device,
         "python": str(py),
@@ -513,6 +562,7 @@ def main() -> int:
         "cargo_home": str(CARGO_HOME_DIR) if CARGO_HOME_DIR.exists() else None,
         "gpu": gpu_info,
         "cuda_backend": cuda_plan["cuda_backend"],
+        "yt_dlp_version": ml_info.get("versions", {}).get("yt-dlp"),
         "ml_verification": ml_info,
         "probes": probes,
     }

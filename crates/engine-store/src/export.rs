@@ -15,6 +15,7 @@ pub struct ExportSummary {
     pub benchmark_json: String,
     pub errors_jsonl: String,
     pub report_md: String,
+    pub export_zip: String,
     pub exported_videos: usize,
     pub exported_errors: usize,
 }
@@ -109,7 +110,7 @@ pub fn export_snapshot_and_reports(
             "SELECT j.job_id, j.tenant_id, j.canonical_source_id, j.status, j.attempts, j.error_code, j.error_message, j.updated_at, s.source_url
              FROM jobs j
              LEFT JOIN sources s ON s.canonical_source_id = j.canonical_source_id
-             WHERE j.status IN ('awaiting_media', 'failed', 'interrupted')
+             WHERE j.status IN ('awaiting_media', 'failed', 'interrupted', 'unsupported_media')
              ORDER BY j.updated_at DESC",
         )
         .map_err(|e| EngineError::Database(format!("query errors: {e}")))?;
@@ -191,6 +192,31 @@ pub fn export_snapshot_and_reports(
     atomic_write(&errors_path, &errors_buf)?;
     atomic_write(&report_path, &report_md)?;
 
+    let export_zip = export_dir.join("reel_engine_export.zip");
+    {
+        let zip_file = std::fs::File::create(&export_zip)?;
+        let mut zip = zip::ZipWriter::new(zip_file);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for p in [
+            &snapshot_db,
+            &results_path,
+            &metrics_path,
+            &benchmark_path,
+            &errors_path,
+            &report_path,
+        ] {
+            if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                zip.start_file(name, opts)
+                    .map_err(|e| EngineError::Io(std::io::Error::other(e.to_string())))?;
+                let bytes = std::fs::read(p)?;
+                zip.write_all(&bytes)?;
+            }
+        }
+        zip.finish()
+            .map_err(|e| EngineError::Io(std::io::Error::other(e.to_string())))?;
+    }
+
     Ok(ExportSummary {
         export_dir: export_dir.to_string_lossy().into_owned(),
         snapshot_db: snapshot_db.to_string_lossy().into_owned(),
@@ -199,6 +225,7 @@ pub fn export_snapshot_and_reports(
         benchmark_json: benchmark_path.to_string_lossy().into_owned(),
         errors_jsonl: errors_path.to_string_lossy().into_owned(),
         report_md: report_path.to_string_lossy().into_owned(),
+        export_zip: export_zip.to_string_lossy().into_owned(),
         exported_videos: videos.len(),
         exported_errors: error_count,
     })

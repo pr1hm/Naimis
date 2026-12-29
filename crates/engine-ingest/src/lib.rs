@@ -1,7 +1,10 @@
+pub mod authorization;
 pub mod fetch;
 pub mod input;
 pub mod manifest;
 pub mod url_safety;
+
+pub use authorization::{AuthorizationRecord, AuthorizationRegistry};
 
 pub use fetch::{fetch_https_media, hash_file_sha256, FetchedMedia, TempMediaGuard};
 pub use input::{

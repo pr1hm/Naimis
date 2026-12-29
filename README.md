@@ -31,7 +31,13 @@ python scripts/run.py chat --output-dir results --profile local --device auto
 ```bash
 python scripts/bootstrap.py --profile local --device cuda
 python scripts/run.py doctor --profile local --device cuda
-python scripts/run.py ingest --input /path/urls.txt --manifest /path/media.jsonl --output-dir /path/results --profile local --device cuda --resume
+python scripts/run.py ingest --input /path/urls.txt --manifest /path/media.jsonl --output-dir /path/results --profile local --device cuda --resume --retry-failed
+```
+
+Optional authorized Instagram acquisition (disabled by default; requires explicit `--authorization-file` JSONL with documented permission basis):
+
+```bash
+python scripts/run.py ingest --input /path/urls.txt --output-dir /path/results --profile local --device cuda --instagram-provider authorized-extractor --authorization-file examples/authorization.example.jsonl --resume --retry-failed
 ```
 
 ## Documentation

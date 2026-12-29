@@ -4,6 +4,7 @@
 
 - Public Instagram permalinks are treated as identifiers, **never** scraped via private endpoints, cookies, or third-party downloaders.
 - Use `--manifest path/to/media.jsonl` to map permalinks to authorized `local_path` or `media_url` (one target per row; relative paths resolved relative to the manifest file).
+- Optional `--instagram-provider authorized-extractor` (disabled by default) requires `--authorization-file path/to/authorization.jsonl` where every permitted `source_url` includes a non-empty `permission: "authorized"` and documented `basis`. Static-image or multi-item `/p/` posts are explicitly marked `unsupported_media` (`unsupported_media_type`).
 - Unresolved Instagram permalinks receive `awaiting_media` status and an actionable message without halting other items.
 
 ## Network & Media Guards

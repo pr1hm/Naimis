@@ -10,27 +10,43 @@ pub const WORKER_PROTOCOL_VERSION: u32 = 1;
 #[serde(rename_all = "snake_case")]
 pub enum VideoStatus {
     Queued,
+    Acquiring,
     AwaitingMedia,
     Processing,
     Complete,
     Partial,
     Failed,
     Interrupted,
+    UnsupportedMedia,
 }
 
 impl std::fmt::Display for VideoStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let s = match self {
             Self::Queued => "queued",
+            Self::Acquiring => "acquiring",
             Self::AwaitingMedia => "awaiting_media",
             Self::Processing => "processing",
             Self::Complete => "complete",
             Self::Partial => "partial",
             Self::Failed => "failed",
             Self::Interrupted => "interrupted",
+            Self::UnsupportedMedia => "unsupported_media",
         };
         write!(f, "{s}")
     }
+}
+
+pub mod error_codes {
+    pub const AUTHORIZATION_REQUIRED: &str = "authorization_required";
+    pub const SOURCE_UNAVAILABLE: &str = "source_unavailable";
+    pub const RATE_LIMITED: &str = "rate_limited";
+    pub const ACQUISITION_FAILED: &str = "acquisition_failed";
+    pub const INVALID_MEDIA: &str = "invalid_media";
+    pub const UNSUPPORTED_MEDIA_TYPE: &str = "unsupported_media_type";
+    pub const INFERENCE_FAILED: &str = "inference_failed";
+    pub const GPU_OUT_OF_MEMORY: &str = "gpu_out_of_memory";
+    pub const INDEXING_FAILED: &str = "indexing_failed";
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -412,6 +428,14 @@ pub enum WorkerOp {
         hosted_endpoint: Option<String>,
         hosted_model: Option<String>,
     },
+    AcquireMedia {
+        source_url: String,
+        scratch_dir: String,
+        provider: String,
+        max_bytes: u64,
+        max_duration_sec: u64,
+        authorization_basis: String,
+    },
     Analyze {
         video_id: String,
         media_path: String,
@@ -512,6 +536,19 @@ pub struct QueryEmbeddingsResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AcquiredMediaResult {
+    pub local_path: String,
+    pub sha256_hex: String,
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub source_id: Option<String>,
+    #[serde(default)]
+    pub acquisition_ms: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkerResponse {
     pub protocol_version: u32,
     pub request_id: String,
@@ -520,6 +557,8 @@ pub struct WorkerResponse {
     pub error_code: Option<String>,
     #[serde(default)]
     pub error_message: Option<String>,
+    #[serde(default)]
+    pub acquired_media: Option<AcquiredMediaResult>,
     #[serde(default)]
     pub video_record: Option<VideoRecord>,
     #[serde(default)]

@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use engine_core::traits::WorkerClient;
 use engine_core::{
-    ChatTurn, ContextCitationInput, EngineConfig, EngineError, GeneratedAnswerResult,
-    QueryEmbeddingsResult, RerankCandidate, RerankScore, Result, VideoRecord, WorkerOp,
-    WorkerRequest, WorkerResponse, WORKER_PROTOCOL_VERSION,
+    AcquiredMediaResult, ChatTurn, ContextCitationInput, EngineConfig, EngineError,
+    GeneratedAnswerResult, QueryEmbeddingsResult, RerankCandidate, RerankScore, Result,
+    VideoRecord, WorkerOp, WorkerRequest, WorkerResponse, WORKER_PROTOCOL_VERSION,
 };
 
 const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
@@ -285,6 +285,29 @@ impl WorkerClient for SubprocessWorker {
     fn ping(&mut self) -> Result<()> {
         self.send_raw(WorkerOp::Ping, true)?;
         Ok(())
+    }
+
+    fn acquire_media(
+        &mut self,
+        source_url: &str,
+        scratch_dir: &Path,
+        provider: &str,
+        max_bytes: u64,
+        max_duration_sec: u64,
+        authorization_basis: &str,
+    ) -> Result<AcquiredMediaResult> {
+        let op = WorkerOp::AcquireMedia {
+            source_url: source_url.to_string(),
+            scratch_dir: scratch_dir.to_string_lossy().into_owned(),
+            provider: provider.to_string(),
+            max_bytes,
+            max_duration_sec,
+            authorization_basis: authorization_basis.to_string(),
+        };
+        let resp = self.send_raw(op, true)?;
+        resp.acquired_media.ok_or_else(|| {
+            EngineError::WorkerProtocol("acquire_media response missing acquired_media".to_string())
+        })
     }
 
     #[allow(clippy::too_many_arguments)]

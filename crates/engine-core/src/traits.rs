@@ -1,7 +1,7 @@
 use crate::error::Result;
 use crate::schema::{
-    ChatTurn, ContextCitationInput, GeneratedAnswerResult, QueryEmbeddingsResult, RerankCandidate,
-    RerankScore, VideoRecord,
+    AcquiredMediaResult, ChatTurn, ContextCitationInput, GeneratedAnswerResult,
+    QueryEmbeddingsResult, RerankCandidate, RerankScore, VideoRecord,
 };
 use std::path::Path;
 
@@ -21,6 +21,15 @@ pub trait MediaProber {
 
 pub trait WorkerClient {
     fn ping(&mut self) -> Result<()>;
+    fn acquire_media(
+        &mut self,
+        source_url: &str,
+        scratch_dir: &Path,
+        provider: &str,
+        max_bytes: u64,
+        max_duration_sec: u64,
+        authorization_basis: &str,
+    ) -> Result<AcquiredMediaResult>;
     #[allow(clippy::too_many_arguments)]
     fn analyze(
         &mut self,

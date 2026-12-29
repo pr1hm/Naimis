@@ -6,13 +6,14 @@ use std::time::Instant;
 
 use engine_core::traits::{MediaProber, WorkerClient};
 use engine_core::{
-    ChatTurn, DeviceMode, EngineConfig, EngineError, ExitCode, Profile, Result, VideoStatus,
+    error_codes, ChatTurn, DeviceMode, EngineConfig, EngineError, ExitCode, InstagramProviderMode,
+    Profile, Result, VideoStatus,
 };
 use engine_ingest::fetch::cleanup_abandoned_scratch;
 use engine_ingest::manifest::ManifestTarget;
 use engine_ingest::{
-    fetch_https_media, hash_file_sha256, parse_input_list, InputKind, SourceManifest,
-    TempMediaGuard,
+    fetch_https_media, hash_file_sha256, parse_input_list, AuthorizationRegistry, InputKind,
+    SourceManifest, TempMediaGuard,
 };
 use engine_media::FfmpegMediaProber;
 use engine_rag::{AskOptions, AskResponse, AskService};
@@ -68,6 +69,10 @@ enum Commands {
         tenant_id: Option<String>,
         #[arg(long)]
         fail_fast: bool,
+        #[arg(long)]
+        instagram_provider: Option<InstagramProviderMode>,
+        #[arg(long)]
+        authorization_file: Option<PathBuf>,
     },
     Search {
         #[arg(long)]
@@ -293,6 +298,8 @@ fn run_cli(cli: Cli, interrupted: &AtomicBool) -> Result<ExitCode> {
             config,
             tenant_id,
             fail_fast,
+            instagram_provider,
+            authorization_file,
         } => {
             let mut cfg = EngineConfig::load(config.as_deref())?;
             if let Some(p) = profile {
@@ -310,6 +317,27 @@ fn run_cli(cli: Cli, interrupted: &AtomicBool) -> Result<ExitCode> {
             if let Some(mb) = max_bytes {
                 cfg.max_bytes = mb;
             }
+            if let Some(ip) = instagram_provider {
+                cfg.instagram_provider = ip;
+            }
+            if let Some(af) = authorization_file {
+                cfg.authorization_file = Some(af);
+            }
+
+            let loaded_auth = if cfg.instagram_provider
+                == InstagramProviderMode::AuthorizedExtractor
+            {
+                let auth_path = cfg.authorization_file.as_deref().ok_or_else(|| {
+                    EngineError::Config(
+                        "--authorization-file is required when --instagram-provider authorized-extractor is enabled".to_string(),
+                    )
+                })?;
+                Some(AuthorizationRegistry::load(auth_path)?)
+            } else if let Some(auth_path) = cfg.authorization_file.as_deref() {
+                Some(AuthorizationRegistry::load(auth_path)?)
+            } else {
+                None
+            };
 
             let parsed_list = parse_input_list(&input)?;
             let loaded_manifest = if let Some(mpath) = manifest.as_deref() {
@@ -415,6 +443,7 @@ fn run_cli(cli: Cli, interrupted: &AtomicBool) -> Result<ExitCode> {
                 let res = process_single_entry(
                     entry,
                     loaded_manifest.as_ref(),
+                    loaded_auth.as_ref(),
                     &cfg,
                     &prober,
                     &mut worker,
@@ -447,12 +476,31 @@ fn run_cli(cli: Cli, interrupted: &AtomicBool) -> Result<ExitCode> {
                             &entry.canonical_source_id,
                             &recipe_fp,
                             VideoStatus::AwaitingMedia,
-                            Some("awaiting_media"),
+                            Some(error_codes::AUTHORIZATION_REQUIRED),
                             Some(&msg),
                             false,
                         )?;
                         partial_or_failed_count += 1;
                         tracing::warn!("awaiting_media for {}: {msg}", entry.canonical_source_id);
+                        if fail_fast {
+                            break;
+                        }
+                    }
+                    Err(ItemOutcome::UnsupportedMedia(msg)) => {
+                        store.record_job_status(
+                            &cfg.tenant_id,
+                            &entry.canonical_source_id,
+                            &recipe_fp,
+                            VideoStatus::UnsupportedMedia,
+                            Some(error_codes::UNSUPPORTED_MEDIA_TYPE),
+                            Some(&msg),
+                            false,
+                        )?;
+                        partial_or_failed_count += 1;
+                        tracing::warn!(
+                            "unsupported_media for {}: {msg}",
+                            entry.canonical_source_id
+                        );
                         if fail_fast {
                             break;
                         }
@@ -834,6 +882,7 @@ fn print_human_ask_response(resp: &AskResponse) {
 
 enum ItemOutcome {
     AwaitingMedia(String),
+    UnsupportedMedia(String),
     Failed(String, String),
 }
 
@@ -841,6 +890,7 @@ enum ItemOutcome {
 fn process_single_entry(
     entry: &engine_ingest::InputEntry,
     manifest: Option<&SourceManifest>,
+    auth_registry: Option<&AuthorizationRegistry>,
     cfg: &EngineConfig,
     prober: &FfmpegMediaProber,
     worker: &mut Option<SubprocessWorker>,
@@ -848,6 +898,7 @@ fn process_single_entry(
     python_dir: &Path,
     item_scratch: &Path,
 ) -> std::result::Result<engine_core::VideoRecord, ItemOutcome> {
+    let mut acquisition_ms: Option<f64> = None;
     let (media_guard, content_hash, source_url, platform, source_id, title, mut retries) =
         match &entry.kind {
             InputKind::Malformed { reason } => {
@@ -921,25 +972,97 @@ fn process_single_entry(
                         }
                     }
                 } else {
-                    // Check if the URL itself is an authorized direct media URL (non-instagram permalink)
+                    // Check if the URL itself is an authorized direct media URL or authorized Instagram permalink
                     if platform.as_deref() == Some("instagram") {
-                        return Err(ItemOutcome::AwaitingMedia(format!(
-                            "unresolved Instagram permalink '{canonical_url}': provide a manifest mapping to authorized local_path or media_url"
-                        )));
-                    }
-                    let (fetched, r) = fetch_https_media(canonical_url, item_scratch, cfg)
-                        .map_err(|e| {
-                            ItemOutcome::Failed("fetch_error".to_string(), e.to_string())
+                        if cfg.instagram_provider != InstagramProviderMode::AuthorizedExtractor {
+                            return Err(ItemOutcome::AwaitingMedia(format!(
+                                "unresolved Instagram permalink '{canonical_url}': provide --manifest or enable --instagram-provider authorized-extractor with --authorization-file"
+                            )));
+                        }
+                        let reg = auth_registry.ok_or_else(|| {
+                            ItemOutcome::AwaitingMedia(format!(
+                                "no --authorization-file loaded for '{canonical_url}'"
+                            ))
                         })?;
-                    (
-                        fetched.guard,
-                        fetched.sha256_hex,
-                        Some(canonical_url.clone()),
-                        platform.clone(),
-                        source_id.clone(),
-                        None,
-                        r,
-                    )
+                        let auth_rec = reg
+                            .verify(canonical_url)
+                            .map_err(ItemOutcome::AwaitingMedia)?;
+
+                        if worker.is_none() {
+                            let w = SubprocessWorker::spawn(
+                                python_exe.to_path_buf(),
+                                python_dir.to_path_buf(),
+                                cfg.clone(),
+                            )
+                            .map_err(|e| {
+                                ItemOutcome::Failed(
+                                    error_codes::ACQUISITION_FAILED.to_string(),
+                                    e.to_string(),
+                                )
+                            })?;
+                            *worker = Some(w);
+                        }
+                        let w = worker.as_mut().unwrap();
+                        let acq = w
+                            .acquire_media(
+                                canonical_url,
+                                item_scratch,
+                                &cfg.instagram_provider.to_string(),
+                                cfg.max_bytes,
+                                cfg.max_duration_sec,
+                                &auth_rec.basis,
+                            )
+                            .map_err(|e| {
+                                let msg = e.to_string();
+                                if msg.contains("[unsupported_media_type]") {
+                                    ItemOutcome::UnsupportedMedia(msg)
+                                } else if msg.contains("[authorization_required]") {
+                                    ItemOutcome::AwaitingMedia(msg)
+                                } else if msg.contains("[rate_limited]") {
+                                    ItemOutcome::Failed(error_codes::RATE_LIMITED.to_string(), msg)
+                                } else if msg.contains("[source_unavailable]") {
+                                    ItemOutcome::Failed(
+                                        error_codes::SOURCE_UNAVAILABLE.to_string(),
+                                        msg,
+                                    )
+                                } else if msg.contains("[invalid_media]") {
+                                    ItemOutcome::Failed(error_codes::INVALID_MEDIA.to_string(), msg)
+                                } else {
+                                    ItemOutcome::Failed(
+                                        error_codes::ACQUISITION_FAILED.to_string(),
+                                        msg,
+                                    )
+                                }
+                            })?;
+
+                        acquisition_ms = acq.acquisition_ms;
+                        (
+                            TempMediaGuard::new_owned(PathBuf::from(acq.local_path)),
+                            acq.sha256_hex,
+                            Some(canonical_url.clone()),
+                            platform.clone(),
+                            acq.source_id.or_else(|| source_id.clone()),
+                            acq.title,
+                            0u32,
+                        )
+                    } else {
+                        let (fetched, r) = fetch_https_media(canonical_url, item_scratch, cfg)
+                            .map_err(|e| {
+                                ItemOutcome::Failed(
+                                    error_codes::ACQUISITION_FAILED.to_string(),
+                                    e.to_string(),
+                                )
+                            })?;
+                        (
+                            fetched.guard,
+                            fetched.sha256_hex,
+                            Some(canonical_url.clone()),
+                            platform.clone(),
+                            source_id.clone(),
+                            None,
+                            r,
+                        )
+                    }
                 }
             }
         };
@@ -980,5 +1103,11 @@ fn process_single_entry(
 
     retries += record.metrics.retries;
     record.metrics.retries = retries;
+    if let Some(acq_ms) = acquisition_ms {
+        record
+            .metrics
+            .stage_durations_ms
+            .insert("acquisition".to_string(), acq_ms);
+    }
     Ok(record)
 }

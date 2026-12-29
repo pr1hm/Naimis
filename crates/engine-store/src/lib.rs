@@ -93,7 +93,7 @@ impl SqliteStore {
         let changed = self
             .conn
             .execute(
-                "UPDATE jobs SET status = 'interrupted', error_message = COALESCE(error_message, 'repaired stale processing job on startup'), updated_at = datetime('now') WHERE status = 'processing'",
+                "UPDATE jobs SET status = 'interrupted', error_message = COALESCE(error_message, 'repaired stale processing/acquiring job on startup'), updated_at = datetime('now') WHERE status IN ('processing', 'acquiring')",
                 [],
             )
             .map_err(|e| EngineError::Database(format!("repair stale jobs: {e}")))?;
@@ -170,6 +170,10 @@ impl SqliteStore {
                 "failed" | "awaiting_media" if resume && !retry_failed => Ok(JobDecision {
                     skip: true,
                     reason: format!("skip_{status}_without_retry_failed"),
+                }),
+                "unsupported_media" if !force_reprocess => Ok(JobDecision {
+                    skip: true,
+                    reason: "skip_unsupported_media".to_string(),
                 }),
                 _ => Ok(JobDecision {
                     skip: false,
@@ -1022,5 +1026,46 @@ mod tests {
 
         assert_eq!(store.list_videos(Some("tenant_a")).unwrap().len(), 1);
         assert_eq!(store.list_videos(Some("tenant_b")).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn retry_failed_retries_awaiting_media_and_export_creates_zip() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open(dir.path()).unwrap();
+        store
+            .upsert_source(
+                "src_aw",
+                Some("https://www.instagram.com/reel/AW/"),
+                Some("instagram"),
+                Some("AW"),
+                None,
+            )
+            .unwrap();
+        store
+            .record_job_status(
+                "t1",
+                "src_aw",
+                "v1:local:cuda",
+                VideoStatus::AwaitingMedia,
+                Some("authorization_required"),
+                Some("awaiting"),
+                true,
+            )
+            .unwrap();
+
+        let skip_without_retry = store
+            .check_job_decision("t1", "src_aw", "v1:local:cuda", true, false, false)
+            .unwrap();
+        assert!(skip_without_retry.skip);
+
+        let retry_with_flag = store
+            .check_job_decision("t1", "src_aw", "v1:local:cuda", true, true, false)
+            .unwrap();
+        assert!(!retry_with_flag.skip);
+
+        let summary =
+            crate::export::export_snapshot_and_reports(&store, dir.path(), Some("t1")).unwrap();
+        assert!(Path::new(&summary.snapshot_db).exists());
+        assert!(Path::new(&summary.export_zip).exists());
     }
 }

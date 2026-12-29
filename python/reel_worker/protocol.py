@@ -4,6 +4,12 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from reel_worker.acquisition import (
+    AcquisitionError,
+    DirectMediaProvider,
+    InstagramAuthorizedProvider,
+    LocalMediaProvider,
+)
 from reel_worker.answer_gen import (
     HostedAnswerProvider,
     LocalTextAnswerProvider,
@@ -28,6 +34,7 @@ from reel_worker.registry import load_model_registry
 from reel_worker.reranker import CrossEncoderReranker, smoke_rerank
 from reel_worker.sampling import select_keyframes
 from reel_worker.schemas import (
+    AcquiredMediaResult,
     CoverageReport,
     EmbeddingRecord,
     Evidence,
@@ -84,6 +91,9 @@ class WorkerSession:
             if op == "init":
                 caps = self._init(req)
                 return WorkerResponse(request_id=req_id, ok=True, capabilities=caps)
+            if op == "acquire_media":
+                acq = self._acquire_media(req)
+                return WorkerResponse(request_id=req_id, ok=True, acquired_media=acq)
             if op == "analyze":
                 rec = self._analyze(req)
                 return WorkerResponse(request_id=req_id, ok=True, video_record=rec)
@@ -103,6 +113,13 @@ class WorkerSession:
                 ok=False,
                 error_code="unknown_op",
                 error_message=f"unknown op: {op}",
+            )
+        except AcquisitionError as exc:
+            return WorkerResponse(
+                request_id=req_id,
+                ok=False,
+                error_code=exc.code,
+                error_message=exc.message,
             )
         except Exception as exc:
             return WorkerResponse(
@@ -192,6 +209,54 @@ class WorkerSession:
             "gpu_name": self.device_caps.gpu_name,
             "diagnostic": self.device_caps.diagnostic,
         }
+
+    def _acquire_media(self, req: dict[str, Any]) -> AcquiredMediaResult:
+        source_url = str(req["source_url"])
+        scratch_dir = Path(req["scratch_dir"])
+        provider_name = str(req.get("provider", "disabled"))
+        max_bytes = int(req.get("max_bytes", 150 * 1024 * 1024))
+        max_duration_sec = int(req.get("max_duration_sec", 180))
+        auth_basis = req.get("authorization_basis")
+
+        ig_provider = InstagramAuthorizedProvider(enabled=(provider_name == "authorized-extractor"))
+        direct_provider = DirectMediaProvider()
+        local_provider = LocalMediaProvider()
+
+        if ig_provider.supports(source_url):
+            res = ig_provider.acquire(
+                source_url,
+                scratch_dir,
+                max_bytes=max_bytes,
+                max_duration_sec=max_duration_sec,
+                authorization=auth_basis,
+            )
+        elif direct_provider.supports(source_url):
+            res = direct_provider.acquire(
+                source_url,
+                scratch_dir,
+                max_bytes=max_bytes,
+                max_duration_sec=max_duration_sec,
+                authorization=auth_basis,
+            )
+        elif local_provider.supports(source_url):
+            res = local_provider.acquire(
+                source_url,
+                scratch_dir,
+                max_bytes=max_bytes,
+                max_duration_sec=max_duration_sec,
+                authorization=auth_basis,
+            )
+        else:
+            raise AcquisitionError("authorization_required", f"no acquisition provider supports '{source_url}'")
+
+        return AcquiredMediaResult(
+            local_path=str(res.local_path),
+            sha256_hex=res.sha256_hex,
+            size_bytes=res.size_bytes,
+            title=res.title,
+            source_id=res.source_id,
+            acquisition_ms=res.acquisition_ms,
+        )
 
     def _embed_query(self, req: dict[str, Any]) -> QueryEmbeddingsResult:
         if not self.initialized:

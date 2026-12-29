@@ -84,4 +84,4 @@ mo.md(f"**Status:** `{result['status']}`\n\n{result['answer']}")
 python scripts/run.py export --output-dir reel-results
 ```
 
-Download or copy `reel-results/export/` (`reel_engine.snapshot.sqlite3`, `results.jsonl`, `metrics.csv`, `benchmark.json`, `errors.jsonl`, `report.md`). Keep private source lists and corpora out of public repos.
+Exports are written to `reel-results/export/` (`reel_engine.snapshot.sqlite3`, `results.jsonl`, `metrics.csv`, `benchmark.json`, `errors.jsonl`, `report.md`, and `reel_engine_export.zip`). Keep private source lists and corpora out of public repos.
