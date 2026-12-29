@@ -17,10 +17,12 @@
 /outputs/
 /cache/
 /models/
+/temp/
 *.sqlite3
 *.sqlite3-wal
 *.sqlite3-shm
 *.mp4
+!data/reels/media/*.mp4
 *.mov
 *.mkv
 *.webm
